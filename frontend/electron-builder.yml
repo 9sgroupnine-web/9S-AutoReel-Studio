@@ -26,8 +26,13 @@ extraResources:
     filter:
       - "ffmpeg.exe"
       - "ffprobe.exe"
+  - from: build/icon.ico
+    to: icon.ico
+  - from: build/icon.png
+    to: icon.png
 
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -36,6 +41,9 @@ win:
   verifyUpdateCodeSignature: false
 
 nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   oneClick: false
   perMachine: false
   allowElevation: true

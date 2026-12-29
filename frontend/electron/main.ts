@@ -220,6 +220,19 @@ function getToolbarState(entry: InAppBrowserEntry) {
   };
 }
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = app.isPackaged
+    ? [
+        path.join(process.resourcesPath, process.platform === "win32" ? "icon.ico" : "icon.png"),
+        path.join(process.resourcesPath, "icon.png"),
+      ]
+    : [
+        path.join(__dirname, "..", "build", process.platform === "win32" ? "icon.ico" : "icon.png"),
+        path.join(__dirname, "..", "build", "icon.png"),
+      ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 function openInAppBrowserWindow(rawUrl: string, options?: InAppBrowserOptions): boolean {
   const safeUrl = parseSafeHttpUrl(rawUrl);
   if (!safeUrl) return false;
@@ -234,6 +247,7 @@ function openInAppBrowserWindow(rawUrl: string, options?: InAppBrowserOptions): 
     minWidth: 640,
     minHeight: 480,
     title: baseTitle,
+    icon: resolveAppIconPath(),
     backgroundColor: "#09090b",
     autoHideMenuBar: true,
     webPreferences: {
@@ -334,6 +348,7 @@ function createMainWindow(): void {
     minHeight: 680,
     backgroundColor: "#09090b",
     title: "9S AutoReel Studio",
+    icon: resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -533,6 +548,7 @@ function createSplashWindow(): BrowserWindow {
     frame: false,
     resizable: false,
     center: true,
+    icon: resolveAppIconPath(),
     backgroundColor: "#09090b",
     show: true,
     webPreferences: {
