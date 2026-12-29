@@ -20,7 +20,6 @@ import {
   RefreshCw,
   Save,
   Settings,
-  Sliders,
   Sparkles,
   Trash2,
   Zap,
@@ -28,7 +27,6 @@ import {
 import { APP_BRAND_NAME } from "../../shared/brand";
 import { formatFileSize } from "../../shared/components/media";
 import type { UpdaterStatus } from "../../shared/types/desktop";
-import { fetchAutoPostSettings, updateAutoPostSettings } from "../autopost/api";
 import {
   connectCmsMetadata,
   fetchStoryConfig,
@@ -68,11 +66,6 @@ export function SystemOverview({ updater }: SystemOverviewProps) {
     queryFn: fetchSystemSettings,
   });
 
-  const autopostQuery = useQuery({
-    queryKey: ["autopost-settings"],
-    queryFn: fetchAutoPostSettings,
-  });
-
   const storyConfigQuery = useQuery({
     queryKey: ["story-config"],
     queryFn: fetchStoryConfig,
@@ -83,14 +76,6 @@ export function SystemOverview({ updater }: SystemOverviewProps) {
   const [useNvenc, setUseNvenc] = useState<boolean>(true);
   const [whisperModel, setWhisperModel] = useState<"base.en" | "small.en">("small.en");
   const [perfDirty, setPerfDirty] = useState(false);
-
-  // Operational Auto Post defaults form state
-  const [cooldownHours, setCooldownHours] = useState<number>(24);
-  const [delayMin, setDelayMin] = useState<number>(15);
-  const [delayMax, setDelayMax] = useState<number>(45);
-  const [hourlyCap, setHourlyCap] = useState<number>(6);
-  const [commentPrefix, setCommentPrefix] = useState<string>("Đọc tiếp tại đây: ");
-  const [opDirty, setOpDirty] = useState(false);
 
   // CMS story publishing config state
   const [cmsProvider, setCmsProvider] = useState<CmsProvider>("feji");
@@ -121,17 +106,6 @@ export function SystemOverview({ updater }: SystemOverviewProps) {
   }, [settingsQuery.data, perfDirty]);
 
   useEffect(() => {
-    const a = autopostQuery.data;
-    if (a && !opDirty) {
-      setCooldownHours(a.default_cooldown_hours);
-      setDelayMin(a.delay_min_seconds);
-      setDelayMax(a.delay_max_seconds);
-      setHourlyCap(a.max_posts_per_token_per_hour);
-      setCommentPrefix(a.default_comment_prefix);
-    }
-  }, [autopostQuery.data, opDirty]);
-
-  useEffect(() => {
     const c = storyConfigQuery.data;
     if (c && !cmsDirty) {
       setCmsProvider(c.cms_provider ?? "feji");
@@ -160,28 +134,6 @@ export function SystemOverview({ updater }: SystemOverviewProps) {
       setBanner({
         tone: "ok",
         text: `Đã lưu cài đặt hiệu năng (${updated.max_concurrent_video_jobs} luồng xử lý video).`,
-      });
-    },
-    onError: (err: Error) => {
-      setBanner({ tone: "error", text: err.message });
-    },
-  });
-
-  const saveOpMutation = useMutation({
-    mutationFn: () =>
-      updateAutoPostSettings({
-        default_cooldown_hours: Math.max(0, Math.round(cooldownHours)),
-        delay_min_seconds: Math.max(0, Math.round(delayMin)),
-        delay_max_seconds: Math.max(Math.round(delayMin), Math.round(delayMax)),
-        max_posts_per_token_per_hour: Math.max(1, Math.round(hourlyCap)),
-        default_comment_prefix: commentPrefix,
-      }),
-    onSuccess: (updated) => {
-      setOpDirty(false);
-      queryClient.setQueryData(["autopost-settings"], updated);
-      setBanner({
-        tone: "ok",
-        text: "Đã lưu cài đặt mặc định đăng bài & đồng bộ sang tab Auto Post.",
       });
     },
     onError: (err: Error) => {
@@ -312,7 +264,7 @@ export function SystemOverview({ updater }: SystemOverviewProps) {
             Cài đặt {APP_BRAND_NAME}
           </h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Tinh chỉnh số luồng xử lý video theo cấu hình máy, dọn dẹp dung lượng ổ cứng và thiết lập thông số vận hành mặc định.
+            Tinh chỉnh số luồng xử lý video theo cấu hình máy, dọn dẹp dung lượng ổ cứng và cấu hình kết nối CMS.
           </p>
         </div>
 
@@ -320,7 +272,6 @@ export function SystemOverview({ updater }: SystemOverviewProps) {
           type="button"
           onClick={() => {
             void settingsQuery.refetch();
-            void autopostQuery.refetch();
           }}
           disabled={settingsQuery.isFetching}
           className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-50"
@@ -672,109 +623,6 @@ export function SystemOverview({ updater }: SystemOverviewProps) {
               </button>
             </div>
           </div>
-        </div>
-      </section>
-
-      {/* Section 3: Quick Operational Defaults */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
-        <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-          <Sliders className="h-4 w-4 text-sky-400" />
-          Thông số vận hành mặc định (Auto Post)
-        </h2>
-        <p className="mt-1 text-xs text-zinc-400">
-          Áp dụng làm giá trị mặc định khi bạn tạo chiến dịch đăng bài tự động mới.
-        </p>
-
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="block space-y-1.5">
-            <span className="text-xs text-zinc-300">Giãn cách đăng lại cùng Page (giờ)</span>
-            <input
-              type="number"
-              min={0}
-              max={720}
-              value={cooldownHours}
-              onChange={(e) => {
-                setCooldownHours(Number(e.target.value));
-                setOpDirty(true);
-              }}
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </label>
-
-          <label className="block space-y-1.5">
-            <span className="text-xs text-zinc-300">Nghỉ giữa mỗi bài — Tối thiểu (giây)</span>
-            <input
-              type="number"
-              min={0}
-              max={3600}
-              value={delayMin}
-              onChange={(e) => {
-                setDelayMin(Number(e.target.value));
-                setOpDirty(true);
-              }}
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </label>
-
-          <label className="block space-y-1.5">
-            <span className="text-xs text-zinc-300">Nghỉ giữa mỗi bài — Tối đa (giây)</span>
-            <input
-              type="number"
-              min={0}
-              max={3600}
-              value={delayMax}
-              onChange={(e) => {
-                setDelayMax(Number(e.target.value));
-                setOpDirty(true);
-              }}
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </label>
-
-          <label className="block space-y-1.5">
-            <span className="text-xs text-zinc-300">Giới hạn bài/giờ mỗi Token</span>
-            <input
-              type="number"
-              min={1}
-              max={100}
-              value={hourlyCap}
-              onChange={(e) => {
-                setHourlyCap(Number(e.target.value));
-                setOpDirty(true);
-              }}
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </label>
-        </div>
-
-        <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
-          <label className="min-w-[260px] flex-1 space-y-1.5">
-            <span className="text-xs text-zinc-300">Tiền tố bình luận kèm Link Chương 1</span>
-            <input
-              type="text"
-              value={commentPrefix}
-              onChange={(e) => {
-                setCommentPrefix(e.target.value);
-                setOpDirty(true);
-              }}
-              placeholder="VD: Đọc tiếp tại đây: "
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
-            />
-          </label>
-
-          <button
-            type="button"
-            disabled={saveOpMutation.isPending || autopostQuery.isLoading}
-            onClick={() => saveOpMutation.mutate()}
-            className="inline-flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-xs font-medium text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
-          >
-            {saveOpMutation.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Save className="h-3.5 w-3.5" />
-            )}
-            Lưu cài đặt đăng bài
-          </button>
         </div>
       </section>
 
