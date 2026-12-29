@@ -14,6 +14,7 @@ import {
   Italic,
   Layers,
   LayoutTemplate,
+  Lock,
   Palette,
   Play,
   Plus,
@@ -27,8 +28,10 @@ import {
   Subtitles,
   Trash2,
   Type,
+  Unlock,
   Upload,
   Volume2,
+  X,
 } from "lucide-react";
 import { getBackendBaseUrl } from "../../../../shared/api/client";
 import { VideoPreviewModal, fetchVideos } from "../../../../shared/components/media";
@@ -63,6 +66,7 @@ import type {
   StudioPresetItem,
   StudioPresetPayload,
   SubtitleConfig,
+  SubtitleLanguage,
   TargetFps,
   TestRenderJobStatus,
   VideoEditExportConfig,
@@ -151,17 +155,71 @@ type CanvasDragState =
     };
 
 const DEFAULT_SUBTITLE_CFG: SubtitleConfig = {
-  pos_y_percent: 76,
-  font_size: 54,
+  pos_x_percent: 50,
+  pos_y_percent: 63,
+  font_size: 52,
   font_name: "Arial",
   text_color: "#FFFFFF",
-  highlight_color: "#FACC15",
+  highlight_color: "#FBBF24",
   outline_color: "#000000",
-  outline_width: 3,
+  outline_width: 6,
   bg_color: "#000000",
-  bg_opacity: 0.45,
+  bg_opacity: 0.25,
   highlight_active_word: true,
-  max_words_per_line: 4,
+  max_words_per_line: 3,
+  language: "en",
+  uppercase: true,
+  style_preset: "Hormozi",
+};
+
+const SUB_STYLE_ORDER = ["Hormozi", "Drama", "MrBeast", "Minimal"] as const;
+type SubStylePresetName = (typeof SUB_STYLE_ORDER)[number];
+
+const SUB_STYLE_PRESETS: Record<SubStylePresetName, Partial<SubtitleConfig>> = {
+  Hormozi: {
+    font_size: 52,
+    text_color: "#FFFFFF",
+    highlight_color: "#FBBF24",
+    outline_color: "#000000",
+    bg_opacity: 0.2,
+    outline_width: 6,
+    uppercase: true,
+    max_words_per_line: 3,
+    highlight_active_word: true,
+  },
+  Drama: {
+    font_size: 48,
+    text_color: "#FFFFFF",
+    highlight_color: "#38BDF8",
+    outline_color: "#000000",
+    bg_opacity: 0.55,
+    outline_width: 4,
+    uppercase: false,
+    max_words_per_line: 4,
+    highlight_active_word: true,
+  },
+  MrBeast: {
+    font_size: 56,
+    text_color: "#FACC15",
+    highlight_color: "#FB923C",
+    outline_color: "#000000",
+    bg_opacity: 0,
+    outline_width: 7,
+    uppercase: true,
+    max_words_per_line: 2,
+    highlight_active_word: true,
+  },
+  Minimal: {
+    font_size: 40,
+    text_color: "#F8FAFC",
+    highlight_color: "#E2E8F0",
+    outline_color: "#000000",
+    bg_opacity: 0.45,
+    outline_width: 2,
+    uppercase: false,
+    max_words_per_line: 5,
+    highlight_active_word: true,
+  },
 };
 
 const DEFAULT_EXPORT_CFG: VideoEditExportConfig = {
@@ -183,6 +241,9 @@ const DEFAULT_EXPORT_CFG: VideoEditExportConfig = {
   audio_volume_percent: 100,
   audio_normalize_loudness: false,
   audio_voice_clarity: false,
+  video_z_index: 0,
+  video_locked: false,
+  video_visible: true,
 };
 
 function makeEmptyDraft(defaultName = "Preset mới"): StudioPresetPayload {
@@ -291,6 +352,24 @@ export function VideoStudioEditorView() {
   const [outroName, setOutroName] = useState("");
   const [outroFile, setOutroFile] = useState<File | null>(null);
 
+  // SRT quick edit modal state
+  const [srtModalOpen, setSrtModalOpen] = useState(false);
+  const [srtDraftText, setSrtDraftText] = useState(
+    "1\n00:00:00,200 --> 00:00:02,100\nShe finally spoke after one year.\n\n2\n00:00:02,200 --> 00:00:04,300\nHer father froze in complete silence.",
+  );
+
+  // Auto-save preset state (persisted preference, default ON)
+  const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("9s_studio_autosave_preset");
+      return saved === null ? true : saved === "1";
+    } catch {
+      return true;
+    }
+  });
+  const [autoSaveStatus, setAutoSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const lastSavedSnapshotRef = useRef<string>("");
+
   useEffect(() => {
     void getBackendBaseUrl().then((url) => setBackendUrl(url.replace(/\/+$/, "")));
   }, []);
@@ -349,8 +428,10 @@ export function VideoStudioEditorView() {
     if (!hasInitializedPresetRef.current && presetsQuery.isSuccess) {
       hasInitializedPresetRef.current = true;
       if (presets.length > 0) {
+        const nextDraft = presetToDraft(presets[0]);
+        lastSavedSnapshotRef.current = JSON.stringify(nextDraft);
         setEditingPresetId(presets[0].id);
-        setDraft(presetToDraft(presets[0]));
+        setDraft(nextDraft);
       }
     }
   }, [presetsQuery.isSuccess, presets]);
@@ -367,19 +448,59 @@ export function VideoStudioEditorView() {
       return createStudioPreset(draft);
     },
     onSuccess: (saved) => {
+      const nextDraft = presetToDraft(saved);
+      lastSavedSnapshotRef.current = JSON.stringify(nextDraft);
       setEditingPresetId(saved.id);
-      setDraft(presetToDraft(saved));
+      setDraft(nextDraft);
+      setAutoSaveStatus("saved");
       setBanner({ tone: "ok", text: `Đã lưu Preset '${saved.name}' thành công.` });
       void queryClient.invalidateQueries({ queryKey: ["studio-presets"] });
     },
     onError: (err: Error) => setBanner({ tone: "error", text: err.message }),
   });
 
+  // Debounced Auto-Save for the currently selected saved Preset
+  useEffect(() => {
+    if (!autoSaveEnabled || editingPresetId === null || !draft.name.trim()) return;
+    if (dragState !== null) return;
+    const snap = JSON.stringify(draft);
+    if (!lastSavedSnapshotRef.current) {
+      lastSavedSnapshotRef.current = snap;
+      return;
+    }
+    if (snap === lastSavedSnapshotRef.current) return;
+
+    const timer = setTimeout(() => {
+      const presetId = editingPresetId;
+      const payloadDraft = draft;
+      const pendingSnap = snap;
+      setAutoSaveStatus("saving");
+      void updateStudioPreset(presetId, {
+        ...payloadDraft,
+        clear_filter: payloadDraft.filter_id === null,
+        clear_outro: payloadDraft.outro_id === null,
+      })
+        .then(() => {
+          lastSavedSnapshotRef.current = pendingSnap;
+          setAutoSaveStatus("saved");
+          void queryClient.invalidateQueries({ queryKey: ["studio-presets"] });
+        })
+        .catch(() => {
+          setAutoSaveStatus("error");
+        });
+    }, 1200);
+
+    return () => clearTimeout(timer);
+  }, [autoSaveEnabled, editingPresetId, draft, dragState, queryClient]);
+
   const duplicateMutation = useMutation({
     mutationFn: duplicateStudioPreset,
     onSuccess: (copy) => {
+      const nextDraft = presetToDraft(copy);
+      lastSavedSnapshotRef.current = JSON.stringify(nextDraft);
       setEditingPresetId(copy.id);
-      setDraft(presetToDraft(copy));
+      setDraft(nextDraft);
+      setAutoSaveStatus("idle");
       setBanner({ tone: "ok", text: `Đã nhân bản thành '${copy.name}'.` });
       void queryClient.invalidateQueries({ queryKey: ["studio-presets"] });
     },
@@ -390,8 +511,10 @@ export function VideoStudioEditorView() {
     mutationFn: deleteStudioPreset,
     onSuccess: (_d, deletedId) => {
       if (editingPresetId === deletedId) {
+        lastSavedSnapshotRef.current = "";
         setEditingPresetId(null);
         setDraft(makeEmptyDraft());
+        setAutoSaveStatus("idle");
       }
       setBanner({ tone: "ok", text: "Đã xóa Preset." });
       void queryClient.invalidateQueries({ queryKey: ["studio-presets"] });
@@ -800,17 +923,125 @@ export function VideoStudioEditorView() {
     setSelectedOverlayId(copy.id);
   };
 
-  const moveOverlayLayer = (id: string, direction: "up" | "down") => {
+  type UnifiedLayerEntry =
+    | { kind: "video"; id: typeof VIDEO_LAYER_ID; z_index: number }
+    | { kind: "overlay"; id: string; z_index: number; overlay: CanvasOverlayItem };
+
+  const unifiedLayersAsc: UnifiedLayerEntry[] = useMemo(() => {
+    const items: UnifiedLayerEntry[] = [
+      {
+        kind: "video",
+        id: VIDEO_LAYER_ID,
+        z_index: draft.export_config?.video_z_index ?? 0,
+      },
+      ...draft.overlays.map((ov) => ({
+        kind: "overlay" as const,
+        id: ov.id,
+        z_index: ov.z_index,
+        overlay: ov,
+      })),
+    ];
+    return items.sort((a, b) => a.z_index - b.z_index);
+  }, [draft.overlays, draft.export_config?.video_z_index]);
+
+  const unifiedLayersDesc = useMemo(() => [...unifiedLayersAsc].reverse(), [unifiedLayersAsc]);
+
+  const moveUnifiedLayer = (id: string, direction: "up" | "down") => {
     setDraft((prev) => {
-      const sorted = [...prev.overlays].sort((a, b) => a.z_index - b.z_index);
-      const idx = sorted.findIndex((o) => o.id === id);
+      const items: UnifiedLayerEntry[] = (
+        [
+          {
+            kind: "video",
+            id: VIDEO_LAYER_ID,
+            z_index: prev.export_config?.video_z_index ?? 0,
+          },
+          ...prev.overlays.map((ov) => ({
+            kind: "overlay" as const,
+            id: ov.id,
+            z_index: ov.z_index,
+            overlay: ov,
+          })),
+        ] as UnifiedLayerEntry[]
+      ).sort((a, b) => a.z_index - b.z_index);
+
+      const idx = items.findIndex((it) => it.id === id);
       if (idx === -1) return prev;
       const swapIdx = direction === "up" ? idx + 1 : idx - 1;
-      if (swapIdx < 0 || swapIdx >= sorted.length) return prev;
-      [sorted[idx], sorted[swapIdx]] = [sorted[swapIdx], sorted[idx]];
-      const reindexed = sorted.map((o, i) => ({ ...o, z_index: i + 1 }));
-      return { ...prev, overlays: reindexed };
+      if (swapIdx < 0 || swapIdx >= items.length) return prev;
+      [items[idx], items[swapIdx]] = [items[swapIdx], items[idx]];
+
+      let nextVideoZ = prev.export_config?.video_z_index ?? 0;
+      const nextOverlays: CanvasOverlayItem[] = [];
+      items.forEach((it, i) => {
+        const z = i + 1;
+        if (it.kind === "video") {
+          nextVideoZ = z;
+        } else {
+          nextOverlays.push({ ...it.overlay, z_index: z });
+        }
+      });
+
+      return {
+        ...prev,
+        overlays: nextOverlays,
+        export_config: {
+          ...DEFAULT_EXPORT_CFG,
+          ...(prev.export_config ?? {}),
+          video_z_index: nextVideoZ,
+        },
+      };
     });
+  };
+
+  const toggleLayerLock = (id: string) => {
+    if (id === VIDEO_LAYER_ID) {
+      setDraft((prev) => ({
+        ...prev,
+        export_config: {
+          ...DEFAULT_EXPORT_CFG,
+          ...(prev.export_config ?? {}),
+          video_locked: !prev.export_config?.video_locked,
+        },
+      }));
+      return;
+    }
+    setDraft((prev) => ({
+      ...prev,
+      overlays: prev.overlays.map((o) => (o.id === id ? { ...o, locked: !o.locked } : o)),
+    }));
+  };
+
+  const toggleLayerVisible = (id: string) => {
+    if (id === VIDEO_LAYER_ID) {
+      setDraft((prev) => ({
+        ...prev,
+        export_config: {
+          ...DEFAULT_EXPORT_CFG,
+          ...(prev.export_config ?? {}),
+          video_visible: prev.export_config?.video_visible === false ? true : false,
+        },
+      }));
+      return;
+    }
+    setDraft((prev) => ({
+      ...prev,
+      overlays: prev.overlays.map((o) =>
+        o.id === id ? { ...o, visible: o.visible === false ? true : false } : o,
+      ),
+    }));
+  };
+
+  const applySubtitleStylePreset = (styleName: SubStylePresetName) => {
+    const preset = SUB_STYLE_PRESETS[styleName];
+    setDraft((prev) => ({
+      ...prev,
+      subtitle_enabled: true,
+      subtitle_config: {
+        ...prev.subtitle_config,
+        ...preset,
+        style_preset: styleName,
+      },
+    }));
   };
 
   const removeOverlay = (id: string) => {
@@ -856,11 +1087,15 @@ export function VideoStudioEditorView() {
       }
 
       if (dragState.mode === "move-subtitle") {
+        const xPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
         const yPct = Math.max(5, Math.min(95, ((e.clientY - rect.top) / rect.height) * 100));
+        const snapX = Math.abs(xPct - 50) <= 2.2;
+        setSnapGuides({ x: snapX, y: false });
         setDraft((prev) => ({
           ...prev,
           subtitle_config: {
             ...prev.subtitle_config,
+            pos_x_percent: snapX ? 50 : Math.round(xPct * 10) / 10,
             pos_y_percent: Math.round(yPct * 10) / 10,
           },
         }));
@@ -1094,9 +1329,11 @@ export function VideoStudioEditorView() {
                 type="button"
                 onClick={() => {
                   hasInitializedPresetRef.current = true;
+                  lastSavedSnapshotRef.current = "";
                   setEditingPresetId(null);
                   setDraft(makeEmptyDraft(`Preset ${presets.length + 1}`));
                   setSelectedOverlayId(null);
+                  setAutoSaveStatus("idle");
                   setBanner({
                     tone: "ok",
                     text: "Đang tạo Preset mới — chỉnh thông số trên Canvas rồi bấm 'Lưu Preset'.",
@@ -1133,9 +1370,12 @@ export function VideoStudioEditorView() {
                     <button
                       type="button"
                       onClick={() => {
+                        const nextDraft = presetToDraft(p);
+                        lastSavedSnapshotRef.current = JSON.stringify(nextDraft);
                         setEditingPresetId(p.id);
-                        setDraft(presetToDraft(p));
+                        setDraft(nextDraft);
                         setSelectedOverlayId(null);
+                        setAutoSaveStatus("idle");
                       }}
                       className="w-full text-left"
                     >
@@ -1330,6 +1570,51 @@ export function VideoStudioEditorView() {
             </button>
             <button
               type="button"
+              onClick={() =>
+                setAutoSaveEnabled((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem("9s_studio_autosave_preset", next ? "1" : "0");
+                  } catch {
+                    // ignore
+                  }
+                  return next;
+                })
+              }
+              title={
+                autoSaveEnabled
+                  ? "Đang bật tự động lưu mỗi khi bạn chỉnh sửa Preset đã lưu"
+                  : "Tắt tự động lưu — bấm để bật lại"
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                autoSaveEnabled
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  : "border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  autoSaveStatus === "saving"
+                    ? "animate-pulse bg-amber-400"
+                    : autoSaveStatus === "error"
+                      ? "bg-rose-400"
+                      : autoSaveEnabled
+                        ? "bg-emerald-400"
+                        : "bg-zinc-500"
+                }`}
+              />
+              {autoSaveStatus === "saving"
+                ? "Đang tự lưu..."
+                : autoSaveStatus === "saved" && editingPresetId !== null
+                  ? "Đã tự lưu"
+                  : autoSaveStatus === "error"
+                    ? "Lỗi tự lưu"
+                    : autoSaveEnabled
+                      ? "Tự lưu: Bật"
+                      : "Tự lưu: Tắt"}
+            </button>
+            <button
+              type="button"
               onClick={() => testRenderMutation.mutate()}
               disabled={isRendering || !sampleVideoPath}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
@@ -1383,10 +1668,12 @@ export function VideoStudioEditorView() {
             )}
 
             {/* Interactive Main Video Layer (Drag X/Y + 4 Corner Zoom Handles like CapCut) */}
+            {exp.video_visible !== false && (
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
                 setSelectedOverlayId(VIDEO_LAYER_ID);
+                if (exp.video_locked) return;
                 setDragState({
                   mode: "move-video",
                   startClientX: e.clientX,
@@ -1397,6 +1684,7 @@ export function VideoStudioEditorView() {
               }}
               onDoubleClick={(e) => {
                 e.stopPropagation();
+                if (exp.video_locked) return;
                 setDraft((p) => ({
                   ...p,
                   zoom_percent: 100,
@@ -1405,18 +1693,24 @@ export function VideoStudioEditorView() {
                 }));
               }}
               onClick={(e) => e.stopPropagation()}
-              title="Kéo thả để di chuyển Video chính · Kéo 4 góc để phóng to/thu nhỏ · Nhấp đúp để đặt lại"
+              title={
+                exp.video_locked
+                  ? "Video chính đang bị khóa vị trí (mở khóa ở tab Lớp phủ để kéo thả)"
+                  : "Kéo thả để di chuyển Video chính · Kéo 4 góc để phóng to/thu nhỏ · Nhấp đúp để đặt lại"
+              }
               style={{
                 left: `${50 + draft.offset_x_percent}%`,
                 top: `${50 + draft.offset_y_percent}%`,
                 width: `${draft.zoom_percent}%`,
                 height: `${draft.zoom_percent}%`,
                 transform: "translate(-50%, -50%)",
-                zIndex: 5,
+                zIndex: 10 + (exp.video_z_index ?? 0),
               }}
-              className={`absolute cursor-move ${
+              className={`absolute ${exp.video_locked ? "cursor-default" : "cursor-move"} ${
                 isVideoSelected
-                  ? "ring-2 ring-cyan-400/90"
+                  ? exp.video_locked
+                    ? "ring-2 ring-amber-400/90"
+                    : "ring-2 ring-cyan-400/90"
                   : "hover:ring-1 hover:ring-cyan-300/40"
               }`}
             >
@@ -1442,7 +1736,7 @@ export function VideoStudioEditorView() {
                   }}
                 />
               )}
-              {isVideoSelected && (
+              {isVideoSelected && !exp.video_locked && (
                 <>
                   <div className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-cyan-500/90 px-1.5 py-0.5 text-[9px] font-semibold text-black shadow">
                     Video {Math.round(draft.zoom_percent)}%
@@ -1482,6 +1776,7 @@ export function VideoStudioEditorView() {
                 </>
               )}
             </div>
+            )}
 
             {/* CapCut-style Magnetic Center Alignment Guides */}
             {snapGuides.x && (
@@ -1493,6 +1788,7 @@ export function VideoStudioEditorView() {
 
             {/* Draggable & Resizable Text, Banner & Icon Overlays */}
             {draft.overlays.map((ov) => {
+              if (ov.visible === false) return null;
               const selected = selectedOverlayId === ov.id;
               const imgPreviewSrc = ov.kind === "icon" ? resolveOverlayPreviewUrl(ov) : null;
               const fitMode: ImageFitMode = ov.fit_mode ?? (ov.height_percent != null ? "stretch" : "contain");
@@ -1616,6 +1912,7 @@ export function VideoStudioEditorView() {
                     e.stopPropagation();
                     setSelectedOverlayId(ov.id);
                     setActiveTab("overlays");
+                    if (ov.locked) return;
                     setDragState({
                       mode: "move-overlay",
                       id: ov.id,
@@ -1644,9 +1941,11 @@ export function VideoStudioEditorView() {
                         : undefined,
                     maxWidth: ov.kind === "text" ? `${ov.max_width_percent}%` : undefined,
                   }}
-                  className={`absolute cursor-move ${
+                  className={`absolute ${ov.locked ? "cursor-default" : "cursor-move"} ${
                     selected
-                      ? "ring-2 ring-indigo-400 ring-offset-1 ring-offset-black/40"
+                      ? ov.locked
+                        ? "ring-2 ring-amber-400/90 ring-offset-1 ring-offset-black/40"
+                        : "ring-2 ring-indigo-400 ring-offset-1 ring-offset-black/40"
                       : "hover:ring-1 hover:ring-white/50"
                   }`}
                 >
@@ -1711,7 +2010,7 @@ export function VideoStudioEditorView() {
                   )}
 
                   {/* Interactive Resize Handles when selected */}
-                  {selected && ov.kind === "text" && (
+                  {selected && !ov.locked && ov.kind === "text" && (
                     <>
                       {/* 4 Corner Handles -> Scale Font Size */}
                       <div
@@ -1748,7 +2047,7 @@ export function VideoStudioEditorView() {
                     </>
                   )}
 
-                  {selected && ov.kind === "icon" && (
+                  {selected && !ov.locked && ov.kind === "icon" && (
                     <>
                       {/* 4 Corner Handles -> Proportional Scale */}
                       <div
@@ -1808,13 +2107,13 @@ export function VideoStudioEditorView() {
                 }}
                 onClick={(e) => e.stopPropagation()}
                 style={{
-                  left: "50%",
+                  left: `${draft.subtitle_config.pos_x_percent ?? 50}%`,
                   top: `${draft.subtitle_config.pos_y_percent}%`,
                   transform: "translate(-50%, -50%)",
-                  zIndex: 40,
+                  zIndex: 200,
                 }}
-                className="absolute w-[88%] cursor-ns-resize rounded-lg border border-dashed border-sky-400/80 p-1 text-center"
-                title="Kéo lên/xuống để chỉnh vị trí Phụ đề"
+                className="absolute w-[88%] cursor-move rounded-lg border border-dashed border-sky-400/80 p-1 text-center"
+                title="Kéo thả để chỉnh vị trí ngang/dọc của Phụ đề"
               >
                 <span
                   style={{
@@ -1823,7 +2122,8 @@ export function VideoStudioEditorView() {
                       11,
                       Math.round(draft.subtitle_config.font_size * previewScale),
                     )}px`,
-                    fontWeight: 700,
+                    fontWeight: 800,
+                    textTransform: draft.subtitle_config.uppercase ? "uppercase" : "none",
                     color: draft.subtitle_config.text_color,
                     backgroundColor: hexWithOpacity(
                       draft.subtitle_config.bg_color,
@@ -1831,6 +2131,11 @@ export function VideoStudioEditorView() {
                     ),
                     padding: "2px 8px",
                     borderRadius: "6px",
+                    WebkitTextStroke:
+                      draft.subtitle_config.outline_width > 0
+                        ? `${Math.max(0.5, draft.subtitle_config.outline_width * previewScale * 0.6)}px ${draft.subtitle_config.outline_color}`
+                        : undefined,
+                    paintOrder: "stroke fill",
                     textShadow: `0 0 3px ${draft.subtitle_config.outline_color}`,
                   }}
                 >
@@ -1907,7 +2212,7 @@ export function VideoStudioEditorView() {
                 { id: "filter", label: "Màu sắc", icon: Palette, activeDot: draft.filter_id !== null || hasColorAdjust },
                 { id: "transform", label: "Khung & Dựng", icon: Sliders, activeDot: hasTransformCustom },
                 { id: "audio", label: "Âm thanh", icon: Volume2, activeDot: hasAudioCustom },
-                { id: "subtitle", label: "Phụ đề", icon: Subtitles, activeDot: draft.subtitle_enabled },
+                { id: "subtitle", label: "CC Phụ đề", icon: Subtitles, activeDot: draft.subtitle_enabled },
                 { id: "overlays", label: "Lớp phủ", icon: Layers, activeDot: draft.overlays.length > 0 },
                 { id: "export", label: "Xuất & Nét", icon: Sparkles, activeDot: hasExportCustom },
               ] as const
@@ -2914,189 +3219,384 @@ export function VideoStudioEditorView() {
               </div>
             )}
 
-            {/* TAB 4: OFFLINE ENGLISH SUBTITLES */}
+            {/* TAB 4: OFFLINE SUBTITLES (CC PHỤ ĐỀ) */}
             {activeTab === "subtitle" && (
               <div className="space-y-3">
-                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-                  <div>
-                    <div className="font-medium text-white">Tự động tạo Phụ đề (Offline EN)</div>
-                    <div className="text-[10px] text-zinc-400">
-                      Nhận diện đoạn có thoại bằng faster-whisper + Silero VAD
-                    </div>
-                  </div>
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
                   <input
                     type="checkbox"
                     checked={draft.subtitle_enabled}
                     onChange={(e) =>
                       setDraft((p) => ({ ...p, subtitle_enabled: e.target.checked }))
                     }
-                    className="h-4 w-4 accent-sky-500"
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-sky-500"
                   />
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      Tự động tạo Phụ đề (Offline Whisper)
+                    </div>
+                    <div className="mt-0.5 text-[10px] leading-snug text-zinc-400">
+                      Cache 1× cho mỗi video gốc — dùng chung mọi Preset
+                    </div>
+                  </div>
                 </label>
 
-                {draft.subtitle_enabled && (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="text-zinc-300">Model nhận diện giọng nói</label>
-                      <select
-                        value={draft.subtitle_model}
-                        onChange={(e) =>
-                          setDraft((p) => ({
-                            ...p,
-                            subtitle_model: e.target.value as WhisperModel,
-                          }))
-                        }
-                        className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-white"
-                      >
-                        <option value="small.en">small.en (Chuẩn tiếng Anh cao — khuyên dùng)</option>
-                        <option value="base.en">base.en (Nhanh hơn, nhẹ hơn)</option>
-                      </select>
-                    </div>
+                {/* 1-Click Style Presets */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-zinc-300">
+                    Kiểu phụ đề nhanh (1-Click)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {SUB_STYLE_ORDER.map((styleName) => {
+                      const active = (draft.subtitle_config.style_preset ?? "") === styleName;
+                      return (
+                        <button
+                          key={styleName}
+                          type="button"
+                          onClick={() => applySubtitleStylePreset(styleName)}
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                            active
+                              ? "border-sky-400 bg-gradient-to-r from-sky-500 to-cyan-500 text-white shadow"
+                              : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-white"
+                          }`}
+                        >
+                          {styleName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-                    <div className="space-y-1">
-                      <div className="flex justify-between">
-                        <span className="text-zinc-300">Vị trí dọc (Y%)</span>
-                        <span className="font-mono text-sky-300">
-                          {draft.subtitle_config.pos_y_percent}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={10}
-                        max={92}
-                        step={1}
-                        value={draft.subtitle_config.pos_y_percent}
-                        onChange={(e) =>
-                          setDraft((p) => ({
-                            ...p,
-                            subtitle_config: {
-                              ...p.subtitle_config,
-                              pos_y_percent: Number(e.target.value),
-                            },
-                          }))
-                        }
-                        className="w-full accent-sky-500"
-                      />
-                    </div>
+                {/* Language & Whisper Model */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] text-zinc-300">Ngôn ngữ</label>
+                    <select
+                      value={draft.subtitle_config.language ?? "en"}
+                      onChange={(e) => {
+                        const lang = e.target.value as SubtitleLanguage;
+                        setDraft((p) => ({
+                          ...p,
+                          subtitle_model:
+                            lang !== "en" && p.subtitle_model.endsWith(".en")
+                              ? "small"
+                              : p.subtitle_model,
+                          subtitle_config: { ...p.subtitle_config, language: lang },
+                        }));
+                      }}
+                      className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      <option value="en">Tiếng Anh</option>
+                      <option value="vi">Tiếng Việt</option>
+                      <option value="auto">Tự động</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-zinc-300">Model Whisper</label>
+                    <select
+                      value={draft.subtitle_model}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          subtitle_model: e.target.value as WhisperModel,
+                        }))
+                      }
+                      className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      <option value="small">small (Đa ngôn ngữ)</option>
+                      <option value="base">base (Nhanh)</option>
+                      <option value="small.en">small.en (Chỉ Anh)</option>
+                      <option value="base.en">base.en (Anh - Nhanh)</option>
+                    </select>
+                  </div>
+                </div>
 
-                    <div className="space-y-1">
-                      <div className="flex justify-between">
-                        <span className="text-zinc-300">Cỡ chữ Phụ đề</span>
-                        <span className="font-mono text-sky-300">
-                          {draft.subtitle_config.font_size}px
-                        </span>
-                      </div>
+                {/* Font Size Slider + Numeric Input */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-zinc-300">Cỡ chữ</span>
+                    <div className="flex items-center gap-1">
                       <input
-                        type="range"
+                        type="number"
                         min={24}
                         max={100}
-                        step={2}
                         value={draft.subtitle_config.font_size}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const v = Math.max(18, Math.min(140, Number(e.target.value) || 24));
                           setDraft((p) => ({
                             ...p,
-                            subtitle_config: {
-                              ...p.subtitle_config,
-                              font_size: Number(e.target.value),
-                            },
-                          }))
-                        }
-                        className="w-full accent-sky-500"
+                            subtitle_config: { ...p.subtitle_config, font_size: v },
+                          }));
+                        }}
+                        className="w-14 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-right font-mono text-[11px] text-sky-300 focus:border-sky-500 focus:outline-none"
                       />
+                      <span className="text-[10px] text-zinc-500">px</span>
                     </div>
-
-                    <div className="grid grid-cols-3 gap-2">
-                      <div>
-                        <label className="text-[10px] text-zinc-400">Màu chữ</label>
-                        <input
-                          type="color"
-                          value={draft.subtitle_config.text_color}
-                          onChange={(e) =>
-                            setDraft((p) => ({
-                              ...p,
-                              subtitle_config: { ...p.subtitle_config, text_color: e.target.value },
-                            }))
-                          }
-                          className="mt-1 h-8 w-full cursor-pointer rounded border border-zinc-700 bg-zinc-950"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-zinc-400">Highlight từ</label>
-                        <input
-                          type="color"
-                          value={draft.subtitle_config.highlight_color}
-                          onChange={(e) =>
-                            setDraft((p) => ({
-                              ...p,
-                              subtitle_config: {
-                                ...p.subtitle_config,
-                                highlight_color: e.target.value,
-                              },
-                            }))
-                          }
-                          className="mt-1 h-8 w-full cursor-pointer rounded border border-zinc-700 bg-zinc-950"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-zinc-400">Màu nền</label>
-                        <input
-                          type="color"
-                          value={draft.subtitle_config.bg_color}
-                          onChange={(e) =>
-                            setDraft((p) => ({
-                              ...p,
-                              subtitle_config: { ...p.subtitle_config, bg_color: e.target.value },
-                            }))
-                          }
-                          className="mt-1 h-8 w-full cursor-pointer rounded border border-zinc-700 bg-zinc-950"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex justify-between">
-                        <span className="text-zinc-300">Độ đậm nền Sub</span>
-                        <span className="font-mono text-sky-300">
-                          {Math.round(draft.subtitle_config.bg_opacity * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={draft.subtitle_config.bg_opacity}
-                        onChange={(e) =>
-                          setDraft((p) => ({
-                            ...p,
-                            subtitle_config: {
-                              ...p.subtitle_config,
-                              bg_opacity: Number(e.target.value),
-                            },
-                          }))
-                        }
-                        className="w-full accent-sky-500"
-                      />
-                    </div>
-
-                    <label className="flex cursor-pointer items-center gap-2 text-zinc-300">
-                      <input
-                        type="checkbox"
-                        checked={draft.subtitle_config.highlight_active_word}
-                        onChange={(e) =>
-                          setDraft((p) => ({
-                            ...p,
-                            subtitle_config: {
-                              ...p.subtitle_config,
-                              highlight_active_word: e.target.checked,
-                            },
-                          }))
-                        }
-                      />
-                      <span>Đổi màu highlight từng từ đang đọc (kiểu CapCut)</span>
-                    </label>
                   </div>
-                )}
+                  <input
+                    type="range"
+                    min={24}
+                    max={100}
+                    step={1}
+                    value={draft.subtitle_config.font_size}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        subtitle_config: {
+                          ...p.subtitle_config,
+                          font_size: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full accent-sky-500"
+                  />
+                </div>
+
+                {/* 3 Color Pickers: Text / Highlight / Outline */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[10px] text-zinc-400">Màu chữ</label>
+                    <input
+                      type="color"
+                      value={draft.subtitle_config.text_color}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          subtitle_config: { ...p.subtitle_config, text_color: e.target.value },
+                        }))
+                      }
+                      className="mt-1 h-8 w-full cursor-pointer rounded border border-zinc-700 bg-zinc-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-zinc-400">Highlight</label>
+                    <input
+                      type="color"
+                      value={draft.subtitle_config.highlight_color}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          subtitle_config: {
+                            ...p.subtitle_config,
+                            highlight_color: e.target.value,
+                            highlight_active_word: true,
+                          },
+                        }))
+                      }
+                      className="mt-1 h-8 w-full cursor-pointer rounded border border-zinc-700 bg-zinc-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-zinc-400">Viền</label>
+                    <input
+                      type="color"
+                      value={draft.subtitle_config.outline_color}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          subtitle_config: { ...p.subtitle_config, outline_color: e.target.value },
+                        }))
+                      }
+                      className="mt-1 h-8 w-full cursor-pointer rounded border border-zinc-700 bg-zinc-950"
+                    />
+                  </div>
+                </div>
+
+                {/* 2x2 Sliders: Nền đậm / Viền chữ / Ngang X / Dọc Y */}
+                <div className="grid grid-cols-2 gap-x-2.5 gap-y-2.5">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] text-zinc-300">Nền đậm</span>
+                      <div className="flex items-center gap-0.5">
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={Math.round(draft.subtitle_config.bg_opacity * 100)}
+                          onChange={(e) => {
+                            const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                            setDraft((p) => ({
+                              ...p,
+                              subtitle_config: { ...p.subtitle_config, bg_opacity: pct / 100 },
+                            }));
+                          }}
+                          className="w-11 rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-right font-mono text-[10px] text-sky-300 focus:border-sky-500 focus:outline-none"
+                        />
+                        <span className="text-[10px] text-zinc-500">%</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={Math.round(draft.subtitle_config.bg_opacity * 100)}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          subtitle_config: {
+                            ...p.subtitle_config,
+                            bg_opacity: Number(e.target.value) / 100,
+                          },
+                        }))
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] text-zinc-300">Viền chữ</span>
+                      <div className="flex items-center gap-0.5">
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          value={draft.subtitle_config.outline_width}
+                          onChange={(e) => {
+                            const v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
+                            setDraft((p) => ({
+                              ...p,
+                              subtitle_config: { ...p.subtitle_config, outline_width: v },
+                            }));
+                          }}
+                          className="w-11 rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-right font-mono text-[10px] text-sky-300 focus:border-sky-500 focus:outline-none"
+                        />
+                        <span className="text-[10px] text-zinc-500">px</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={10}
+                      step={1}
+                      value={draft.subtitle_config.outline_width}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          subtitle_config: {
+                            ...p.subtitle_config,
+                            outline_width: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] text-zinc-300">Ngang X</span>
+                      <div className="flex items-center gap-0.5">
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={Math.round(draft.subtitle_config.pos_x_percent ?? 50)}
+                          onChange={(e) => {
+                            const v = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                            setDraft((p) => ({
+                              ...p,
+                              subtitle_config: { ...p.subtitle_config, pos_x_percent: v },
+                            }));
+                          }}
+                          className="w-11 rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-right font-mono text-[10px] text-sky-300 focus:border-sky-500 focus:outline-none"
+                        />
+                        <span className="text-[10px] text-zinc-500">%</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={Math.round(draft.subtitle_config.pos_x_percent ?? 50)}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          subtitle_config: {
+                            ...p.subtitle_config,
+                            pos_x_percent: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] text-zinc-300">Dọc Y</span>
+                      <div className="flex items-center gap-0.5">
+                        <input
+                          type="number"
+                          min={10}
+                          max={92}
+                          value={Math.round(draft.subtitle_config.pos_y_percent)}
+                          onChange={(e) => {
+                            const v = Math.max(5, Math.min(95, Number(e.target.value) || 10));
+                            setDraft((p) => ({
+                              ...p,
+                              subtitle_config: { ...p.subtitle_config, pos_y_percent: v },
+                            }));
+                          }}
+                          className="w-11 rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-right font-mono text-[10px] text-sky-300 focus:border-sky-500 focus:outline-none"
+                        />
+                        <span className="text-[10px] text-zinc-500">%</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={92}
+                      step={1}
+                      value={Math.round(draft.subtitle_config.pos_y_percent)}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          subtitle_config: {
+                            ...p.subtitle_config,
+                            pos_y_percent: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-sky-500"
+                    />
+                  </div>
+                </div>
+
+                {/* IN HOA toàn bộ */}
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.subtitle_config.uppercase)}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        subtitle_config: { ...p.subtitle_config, uppercase: e.target.checked },
+                      }))
+                    }
+                    className="h-4 w-4 accent-sky-500"
+                  />
+                  <span className="text-xs font-semibold text-white">IN HOA toàn bộ</span>
+                </label>
+
+                {/* Preview & Edit SRT button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      const saved = localStorage.getItem(`9s_srt_draft_${editingPresetId ?? "new"}`);
+                      if (saved) setSrtDraftText(saved);
+                    } catch {
+                      // ignore
+                    }
+                    setSrtModalOpen(true);
+                  }}
+                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-100 transition hover:border-sky-500/60 hover:bg-zinc-900"
+                >
+                  Xem trước &amp; sửa nhanh phụ đề (SRT)
+                </button>
               </div>
             )}
 
@@ -3138,99 +3638,189 @@ export function VideoStudioEditorView() {
                   </div>
                 </div>
 
-                {/* Layer Stack Manager (CapCut-style Z-index ordering + Video selection) */}
-                <div className="space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-2.5">
+                {/* Layer Stack Manager (Unified Z-index ordering + Lock + Visibility including Video chính) */}
+                <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950 p-2.5">
                   <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-300">
                     <span className="inline-flex items-center gap-1.5">
-                      <Layers className="h-3.5 w-3.5 text-indigo-400" />
-                      Các lớp trên Canvas ({draft.overlays.length + 1})
+                      <Layers className="h-3.5 w-3.5 text-sky-400" />
+                      Các lớp trên Canvas ({draft.overlays.length + 1}) — trên đè dưới
                     </span>
-                    <span className="text-[10px] font-normal text-zinc-500">Trên cùng đè dưới</span>
                   </div>
-                  <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
-                    {[...draft.overlays]
-                      .sort((a, b) => b.z_index - a.z_index)
-                      .map((ov) => {
-                        const active = selectedOverlayId === ov.id;
-                        const label =
-                          ov.kind === "text"
-                            ? (ov.text || "Text").replace(/\s+/g, " ").slice(0, 26)
-                            : ov.image_source === "video_frame"
-                              ? `Ảnh Frame (${Math.round(ov.frame_time_percent ?? 5)}%)`
-                              : ov.image_source === "story_cover"
-                                ? "Ảnh bìa truyện (Auto)"
-                                : icons.find((i) => i.id === ov.icon_id)?.name || "Lớp Ảnh/Banner";
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
+                    {unifiedLayersDesc.map((entry, idx) => {
+                      const isFirst = idx === 0;
+                      const isLast = idx === unifiedLayersDesc.length - 1;
+                      if (entry.kind === "video") {
+                        const vidLocked = Boolean(exp.video_locked);
+                        const vidVisible = exp.video_visible !== false;
                         return (
                           <div
-                            key={ov.id}
-                            className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
-                              active
-                                ? "border-indigo-500 bg-indigo-500/15 text-white"
+                            key={VIDEO_LAYER_ID}
+                            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
+                              isVideoSelected
+                                ? "border-sky-500 bg-sky-500/15 text-white"
                                 : "border-zinc-800/80 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700"
                             }`}
                           >
                             <button
                               type="button"
-                              onClick={() => setSelectedOverlayId(ov.id)}
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              onClick={() => setSelectedOverlayId(VIDEO_LAYER_ID)}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
                             >
-                              {ov.kind === "text" ? (
-                                <Type className="h-3 w-3 shrink-0 text-indigo-400" />
-                              ) : (
-                                <ImageIcon className="h-3 w-3 shrink-0 text-amber-400" />
-                              )}
-                              <span className="truncate">{label}</span>
+                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-cyan-300">
+                                VID
+                              </span>
+                              <span className={`truncate font-medium ${vidVisible ? "" : "opacity-45 line-through"}`}>
+                                Video chính
+                              </span>
                             </button>
                             <button
                               type="button"
-                              onClick={() => moveOverlayLayer(ov.id, "up")}
+                              onClick={() => toggleLayerVisible(VIDEO_LAYER_ID)}
+                              title={vidVisible ? "Ẩn Video chính" : "Hiện Video chính"}
+                              className="flex h-5 w-5 items-center justify-center rounded hover:bg-zinc-800"
+                            >
+                              <span
+                                className={`h-2 w-2 rounded-full ${
+                                  vidVisible ? "bg-sky-300" : "border border-zinc-500 bg-transparent"
+                                }`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleLayerLock(VIDEO_LAYER_ID)}
+                              title={vidLocked ? "Mở khóa vị trí Video chính" : "Khóa vị trí Video chính"}
+                              className={`rounded p-0.5 transition ${
+                                vidLocked
+                                  ? "text-amber-400 hover:bg-amber-500/20"
+                                  : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                              }`}
+                            >
+                              {vidLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isFirst}
+                              onClick={() => moveUnifiedLayer(VIDEO_LAYER_ID, "up")}
                               title="Đưa lên trên"
-                              className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                              className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white disabled:opacity-25"
                             >
                               <ArrowUp className="h-3 w-3" />
                             </button>
                             <button
                               type="button"
-                              onClick={() => moveOverlayLayer(ov.id, "down")}
+                              disabled={isLast}
+                              onClick={() => moveUnifiedLayer(VIDEO_LAYER_ID, "down")}
                               title="Đưa xuống dưới"
-                              className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                              className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white disabled:opacity-25"
                             >
                               <ArrowDown className="h-3 w-3" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => duplicateOverlay(ov.id)}
-                              title="Nhân bản lớp"
-                              className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                            >
-                              <Copy className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => removeOverlay(ov.id)}
-                              title="Xóa lớp"
-                              className="rounded p-0.5 text-zinc-400 hover:bg-rose-500/20 hover:text-rose-300"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
+                            <span className="w-4 text-center font-mono text-[9px] text-zinc-500">
+                              {Math.round(draft.zoom_percent)}%
+                            </span>
                           </div>
                         );
-                      })}
-                    <button
-                      type="button"
-                      onClick={() => setSelectedOverlayId(VIDEO_LAYER_ID)}
-                      className={`flex w-full items-center justify-between rounded-lg border px-2 py-1 text-[11px] transition ${
-                        isVideoSelected
-                          ? "border-cyan-500 bg-cyan-500/15 text-cyan-200"
-                          : "border-zinc-800/80 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Film className="h-3 w-3 text-cyan-400" />
-                        Video chính (Kéo thả & Zoom)
-                      </span>
-                      <span className="font-mono text-[10px]">{Math.round(draft.zoom_percent)}%</span>
-                    </button>
+                      }
+
+                      const ov = entry.overlay;
+                      const active = selectedOverlayId === ov.id;
+                      const ovLocked = Boolean(ov.locked);
+                      const ovVisible = ov.visible !== false;
+                      const label =
+                        ov.kind === "text"
+                          ? (ov.text || "Text").replace(/\s+/g, " ").slice(0, 26)
+                          : ov.image_source === "video_frame"
+                            ? `Ảnh Frame (${Math.round(ov.frame_time_percent ?? 5)}%)`
+                            : ov.image_source === "story_cover"
+                              ? "Ảnh bìa truyện (Auto)"
+                              : icons.find((i) => i.id === ov.icon_id)?.name || "Lớp Ảnh/Banner";
+                      return (
+                        <div
+                          key={ov.id}
+                          className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
+                            active
+                              ? "border-sky-500 bg-sky-500/15 text-white"
+                              : "border-zinc-800/80 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOverlayId(ov.id)}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            <span
+                              className={`rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
+                                ov.kind === "text" ? "text-indigo-300" : "text-amber-300"
+                              }`}
+                            >
+                              {ov.kind === "text" ? "T" : "IMG"}
+                            </span>
+                            <span className={`truncate ${ovVisible ? "" : "opacity-45 line-through"}`}>
+                              {label}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleLayerVisible(ov.id)}
+                            title={ovVisible ? "Ẩn lớp phủ" : "Hiện lớp phủ"}
+                            className="flex h-5 w-5 items-center justify-center rounded hover:bg-zinc-800"
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                ovVisible ? "bg-sky-300" : "border border-zinc-500 bg-transparent"
+                              }`}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleLayerLock(ov.id)}
+                            title={ovLocked ? "Mở khóa vị trí lớp phủ" : "Khóa vị trí lớp phủ"}
+                            className={`rounded p-0.5 transition ${
+                              ovLocked
+                                ? "text-amber-400 hover:bg-amber-500/20"
+                                : "text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                            }`}
+                          >
+                            {ovLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isFirst}
+                            onClick={() => moveUnifiedLayer(ov.id, "up")}
+                            title="Đưa lên trên"
+                            className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white disabled:opacity-25"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isLast}
+                            onClick={() => moveUnifiedLayer(ov.id, "down")}
+                            title="Đưa xuống dưới"
+                            className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white disabled:opacity-25"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => duplicateOverlay(ov.id)}
+                            title="Nhân bản lớp"
+                            className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-white"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeOverlay(ov.id)}
+                            title="Xóa lớp"
+                            className="rounded p-0.5 text-rose-400 hover:bg-rose-500/20 hover:text-rose-300"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -4059,6 +4649,67 @@ export function VideoStudioEditorView() {
           onChangeIndex={() => {}}
           onClose={() => setPreviewVideoModal(null)}
         />
+      )}
+
+      {/* SRT Preview & Quick Edit Modal */}
+      {srtModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setSrtModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-xl rounded-2xl border border-zinc-700 bg-zinc-900 p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Subtitles className="h-4 w-4 text-sky-400" />
+                Xem trước &amp; sửa nhanh phụ đề SRT
+              </div>
+              <button
+                type="button"
+                onClick={() => setSrtModalOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-zinc-400">
+              Bản nháp SRT cục bộ (áp dụng hiển thị nhanh cho phụ đề mẫu theo Preset đang mở).
+            </p>
+            <textarea
+              value={srtDraftText}
+              onChange={(e) => setSrtDraftText(e.target.value)}
+              rows={9}
+              className="mt-3 w-full rounded-xl border border-zinc-700 bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100 focus:border-sky-500 focus:outline-none"
+            />
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSrtModalOpen(false)}
+                className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    const key = `9s_srt_draft_${editingPresetId ?? "new"}`;
+                    localStorage.setItem(key, srtDraftText);
+                  } catch {
+                    // ignore storage errors
+                  }
+                  setBanner({ tone: "ok", text: "Đã lưu bản nháp SRT cục bộ." });
+                  setSrtModalOpen(false);
+                }}
+                className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+              >
+                Lưu bản SRT nháp
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

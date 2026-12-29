@@ -6,7 +6,8 @@ from pydantic import BaseModel, Field
 FilterSourceLiteral = Literal["capcut_cache", "custom", "builtin"]
 BackgroundModeLiteral = Literal["blur", "black"]
 EnhanceModeLiteral = Literal["none", "hd_fast", "ai_realesrgan"]
-WhisperModelLiteral = Literal["base.en", "small.en"]
+WhisperModelLiteral = Literal["base", "small", "base.en", "small.en"]
+SubtitleLanguageLiteral = Literal["auto", "en", "vi"]
 
 
 class StudioSettingsOut(BaseModel):
@@ -93,6 +94,7 @@ class OutroAssetOut(BaseModel):
 
 
 class SubtitleConfigSchema(BaseModel):
+    pos_x_percent: float = Field(default=50.0, ge=0.0, le=100.0)
     pos_y_percent: float = Field(default=76.0, ge=5.0, le=95.0)
     font_size: int = Field(default=54, ge=18, le=140)
     font_name: str = Field(default="Arial", max_length=80)
@@ -104,6 +106,9 @@ class SubtitleConfigSchema(BaseModel):
     bg_opacity: float = Field(default=0.45, ge=0.0, le=1.0)
     highlight_active_word: bool = True
     max_words_per_line: int = Field(default=4, ge=2, le=10)
+    language: SubtitleLanguageLiteral = "en"
+    uppercase: bool = False
+    style_preset: str | None = Field(default=None, max_length=32)
 
 
 class CanvasOverlayItem(BaseModel):
@@ -113,6 +118,8 @@ class CanvasOverlayItem(BaseModel):
     y_percent: float = Field(default=20.0, ge=0.0, le=100.0)
     opacity: float = Field(default=1.0, ge=0.05, le=1.0)
     z_index: int = Field(default=1)
+    locked: bool = False
+    visible: bool = True
 
     # Text overlay properties
     text: str | None = None
@@ -177,6 +184,11 @@ class VideoEditExportConfigSchema(BaseModel):
     audio_volume_percent: int = Field(default=100, ge=0, le=200)
     audio_normalize_loudness: bool = False
     audio_voice_clarity: bool = False
+
+    # Main video layer stack & lock state
+    video_z_index: int = Field(default=0)
+    video_locked: bool = False
+    video_visible: bool = True
 
 
 # --- Studio Presets ---

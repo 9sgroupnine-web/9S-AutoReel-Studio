@@ -2,10 +2,11 @@ import hashlib
 import math
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from typing import Callable
 import unicodedata
-from PIL import Image, ImageDraw
+from PIL import Image
 
 
 def slugify_filter(text: str, max_len: int = 80) -> str:
@@ -243,105 +244,131 @@ def _sat_shift(r: float, g: float, b: float, factor: float) -> tuple[float, floa
 
 BUILTIN_FILTER_SPECS: list[tuple[str, str, str, Callable[[float, float, float], tuple[float, float, float]]]] = [
     (
-        "warm-film",
-        "Warm Film",
-        "Cinematic",
-        lambda r, g, b: (
-            _clamp01(_s_curve(r, 0.22) * 1.06 + 0.02),
-            _clamp01(_s_curve(g, 0.18) * 1.01 + 0.01),
-            _clamp01(_s_curve(b, 0.18) * 0.90 + 0.03),
-        ),
-    ),
-    (
-        "cool-cinema",
-        "Cool Cinema",
-        "Cinematic",
-        lambda r, g, b: (
-            _clamp01(_s_curve(r, 0.24) * 0.93),
-            _clamp01(_s_curve(g, 0.20) * 1.01 + 0.01),
-            _clamp01(_s_curve(b, 0.22) * 1.10 + 0.03),
-        ),
-    ),
-    (
-        "teal-orange",
-        "Teal & Orange",
-        "Cinematic",
-        lambda r, g, b: (
-            _clamp01(_s_curve(r, 0.28) * 1.08 - 0.02 * (1.0 - r)),
+        "teal-orange-viral",
+        "Teal & Orange Viral",
+        "Viral Reels",
+        lambda r, g, b: _sat_shift(
+            _clamp01(_s_curve(r, 0.30) * 1.09 - 0.025 * (1.0 - r)),
             _clamp01(_s_curve(g, 0.22) * 1.01 + 0.02 * (1.0 - r)),
-            _clamp01(_s_curve(b, 0.22) * 0.92 + 0.07 * (1.0 - r)),
+            _clamp01(_s_curve(b, 0.22) * 0.90 + 0.08 * (1.0 - r)),
+            1.14,
         ),
     ),
     (
-        "vibrant-pop",
-        "Vibrant Pop",
-        "Vivid",
-        lambda r, g, b: _sat_shift(_s_curve(r, 0.25), _s_curve(g, 0.25), _s_curve(b, 0.25), 1.32),
+        "warm-drama-gold",
+        "Warm Drama Gold",
+        "Drama",
+        lambda r, g, b: _sat_shift(
+            _clamp01(_s_curve(r, 0.24) * 1.08 + 0.025),
+            _clamp01(_s_curve(g, 0.20) * 1.02 + 0.012),
+            _clamp01(_s_curve(b, 0.18) * 0.86 + 0.02),
+            1.10,
+        ),
     ),
     (
-        "soft-pastel",
-        "Soft Pastel",
-        "Portrait",
+        "emotional-dusk",
+        "Emotional Dusk",
+        "Drama",
         lambda r, g, b: (
-            _clamp01(r * 0.90 + 0.08),
-            _clamp01(g * 0.89 + 0.08),
-            _clamp01(b * 0.92 + 0.07),
+            _clamp01(_s_curve(r, 0.32) * 1.04 + 0.02 * (1.0 - r)),
+            _clamp01(_s_curve(g, 0.26) * 0.95 + 0.01),
+            _clamp01(_s_curve(b, 0.24) * 1.02 + 0.04 * (1.0 - b)),
         ),
     ),
     (
-        "noir-bw",
-        "Noir B&W",
+        "cold-tension",
+        "Cold Tension",
+        "Drama",
+        lambda r, g, b: _sat_shift(
+            _clamp01(_s_curve(r, 0.30) * 0.89),
+            _clamp01(_s_curve(g, 0.24) * 0.99 + 0.015),
+            _clamp01(_s_curve(b, 0.26) * 1.13 + 0.035),
+            0.92,
+        ),
+    ),
+    (
+        "viral-vibrant-pop",
+        "Viral Vibrant Pop",
+        "Viral Reels",
+        lambda r, g, b: _sat_shift(_s_curve(r, 0.28), _s_curve(g, 0.26), _s_curve(b, 0.26), 1.32),
+    ),
+    (
+        "cinema-contrast",
+        "Cinema Contrast",
+        "Cinematic",
+        lambda r, g, b: _sat_shift(
+            _clamp01(_s_curve(r, 0.38) * 1.02),
+            _clamp01(_s_curve(g, 0.35) * 1.00),
+            _clamp01(_s_curve(b, 0.34) * 0.98 + 0.015),
+            1.06,
+        ),
+    ),
+    (
+        "rich-skin-glow",
+        "Rich Skin Glow",
+        "Portrait",
+        lambda r, g, b: _sat_shift(
+            _clamp01(_s_curve(r, 0.16) * 1.05 + 0.02),
+            _clamp01(_s_curve(g, 0.16) * 1.01 + 0.015),
+            _clamp01(_s_curve(b, 0.14) * 0.95 + 0.025),
+            1.08,
+        ),
+    ),
+    (
+        "kodak-portra-soft",
+        "Kodak Portra Soft",
+        "Film",
+        lambda r, g, b: (
+            _clamp01(r * 0.95 + 0.05 + 0.03 * r * (1.0 - r)),
+            _clamp01(g * 0.94 + 0.045),
+            _clamp01(b * 0.90 + 0.055),
+        ),
+    ),
+    (
+        "midnight-drama",
+        "Midnight Drama",
+        "Moody",
+        lambda r, g, b: _sat_shift(
+            _clamp01(_s_curve(r, 0.36) * 0.86 + 0.01),
+            _clamp01(_s_curve(g, 0.32) * 0.92 + 0.015),
+            _clamp01(_s_curve(b, 0.30) * 1.12 + 0.045),
+            0.88,
+        ),
+    ),
+    (
+        "classic-noir",
+        "Classic Noir Drama",
         "Mono",
         lambda r, g, b: (
-            _s_curve(0.299 * r + 0.587 * g + 0.114 * b, 0.42),
-            _s_curve(0.299 * r + 0.587 * g + 0.114 * b, 0.42),
-            _s_curve(0.299 * r + 0.587 * g + 0.114 * b, 0.42),
+            _s_curve(0.299 * r + 0.587 * g + 0.114 * b, 0.44),
+            _s_curve(0.299 * r + 0.587 * g + 0.114 * b, 0.44),
+            _s_curve(0.299 * r + 0.587 * g + 0.114 * b, 0.44),
         ),
     ),
 ]
 
 
+def _bundled_sample_drama_path() -> Path:
+    return Path(__file__).resolve().parent / "bundled_assets" / "sample_drama_preview.jpg"
+
+
 def ensure_sample_reference_image(previews_dir: Path) -> Path:
-    """Create a rich synthetic studio portrait/scenery reference photo for cover & preview fallback."""
+    """Ensure the realistic family drama reference photo is used for LUT covers & canvas fallback."""
+    previews_dir.mkdir(parents=True, exist_ok=True)
     ref_path = previews_dir / "_studio_reference.jpg"
+    bundled = _bundled_sample_drama_path()
+    if bundled.is_file():
+        bundled_size = bundled.stat().st_size
+        if not ref_path.is_file() or ref_path.stat().st_size != bundled_size:
+            shutil.copyfile(bundled, ref_path)
+        return ref_path
+
     if ref_path.is_file() and ref_path.stat().st_size > 1000:
         return ref_path
 
-    previews_dir.mkdir(parents=True, exist_ok=True)
-    w, h = 480, 640
-    img = Image.new("RGB", (w, h))
-    px = img.load()
-    # Sky-to-sunset gradient + warm skin-tone circle + green foliage + cool water band
-    for y in range(h):
-        ty = y / float(h - 1)
-        for x in range(w):
-            tx = x / float(w - 1)
-            if ty < 0.55:
-                k = ty / 0.55
-                r = int(52 + 195 * k + 15 * tx)
-                g = int(115 + 75 * k - 20 * tx)
-                b = int(205 - 110 * k + 25 * (1.0 - tx))
-            elif ty < 0.78:
-                k = (ty - 0.55) / 0.23
-                r = int(42 + 40 * tx)
-                g = int(122 - 35 * k + 30 * (1.0 - tx))
-                b = int(68 + 20 * k)
-            else:
-                k = (ty - 0.78) / 0.22
-                r = int(32 + 25 * k)
-                g = int(78 + 45 * (1.0 - k))
-                b = int(138 + 65 * (1.0 - k))
-            px[x, y] = (max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
-
-    draw = ImageDraw.Draw(img)
-    # Warm sun glow
-    draw.ellipse((290, 95, 415, 220), fill=(255, 226, 152))
-    # Portrait silhouette / warm skin sample + jacket sample
-    draw.ellipse((150, 210, 310, 380), fill=(224, 178, 146))
-    draw.rounded_rectangle((110, 385, 350, 610), radius=48, fill=(58, 66, 94))
-    draw.ellipse((195, 275, 215, 295), fill=(48, 38, 36))
-    draw.ellipse((250, 275, 270, 295), fill=(48, 38, 36))
-    img.save(ref_path, format="JPEG", quality=92)
+    # Minimal fallback if bundled file is missing in a stripped environment
+    img = Image.new("RGB", (480, 640), (36, 32, 42))
+    img.save(ref_path, format="JPEG", quality=90)
     return ref_path
 
 

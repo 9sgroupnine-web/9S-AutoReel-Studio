@@ -163,14 +163,40 @@ def _unique_slug(db: Session, desired_name: str, prefix: str = "") -> str:
 
 
 def ensure_builtin_filters(db: Session) -> None:
-    """Seed free built-in .cube filters once so the user can test immediately even before caching CapCut filters."""
+    """Seed viral Facebook Reels built-in .cube filters and refresh covers onto the family drama sample photo."""
     settings = get_settings()
+    studio_dir = settings.resolved_studio_dir
     filters_root = settings.resolved_studio_filters_dir
     previews_root = settings.resolved_studio_previews_dir
     ref_img = ensure_sample_reference_image(previews_root)
 
+    v2_marker = studio_dir / ".viral_lut_v2_seeded"
+    old_v1_slugs = {
+        "builtin-warm-film",
+        "builtin-cool-cinema",
+        "builtin-teal-orange",
+        "builtin-vibrant-pop",
+        "builtin-soft-pastel",
+        "builtin-noir-bw",
+    }
+
+    changed = False
+    if not v2_marker.is_file():
+        old_rows = (
+            db.execute(select(StudioColorFilter).where(StudioColorFilter.slug.in_(old_v1_slugs)))
+            .scalars()
+            .all()
+        )
+        for old_row in old_rows:
+            old_dir = filters_root / old_row.slug
+            db.delete(old_row)
+            if old_dir.is_dir():
+                shutil.rmtree(old_dir, ignore_errors=True)
+            changed = True
+        if changed:
+            db.flush()
+
     existing_slugs = set(db.execute(select(StudioColorFilter.slug)).scalars().all())
-    added = False
 
     for slug, name, category, transform in BUILTIN_FILTER_SPECS:
         full_slug = f"builtin-{slug}"
@@ -199,10 +225,16 @@ def ensure_builtin_filters(db: Session) -> None:
                 lut_size=lut_size,
             )
         )
-        added = True
+        changed = True
 
-    if added:
+    if changed:
         db.commit()
+
+    if not v2_marker.is_file():
+        try:
+            v2_marker.write_text("ok", encoding="utf-8")
+        except OSError:
+            pass
 
 
 def ensure_bundled_studio_defaults(db: Session) -> None:

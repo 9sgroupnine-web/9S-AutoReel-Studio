@@ -395,7 +395,8 @@ async def _run_batch_job(
                     # Shared Whisper transcription cache per (source_video, model) at speed=1.0, scaled per preset speed
                     precomputed_words: list[WordTiming] | None = None
                     if spec.subtitle_enabled:
-                        cache_key = (str(src_path.resolve()), spec.subtitle_model)
+                        sub_lang = getattr(spec.subtitle_config, "language", "en") or "en"
+                        cache_key = (str(src_path.resolve()), spec.subtitle_model, sub_lang)
                         lock = subtitle_locks.setdefault(cache_key, asyncio.Lock())
                         async with lock:
                             if cancel_ev.is_set():
@@ -404,6 +405,7 @@ async def _run_batch_job(
                                 def _run_whisper_queued(
                                     vp=src_path,
                                     msize=spec.subtitle_model,
+                                    slang=sub_lang,
                                     iid=item_id,
                                 ) -> list[WordTiming]:
                                     if cancel_ev.is_set():
@@ -418,11 +420,18 @@ async def _run_batch_job(
                                             raise RenderCancelledError("Tiến trình render đã bị hủy.")
                                         _live_item_progress[iid] = (
                                             10.0,
-                                            f"Đang nhận diện phụ đề EN ({msize})...",
+                                            f"Đang nhận diện phụ đề ({msize}, {slang})...",
                                         )
+                                        if slang == "en":
+                                            return transcribe_video_to_words(
+                                                vp,
+                                                model_size=msize,
+                                                speed=1.0,
+                                            )
                                         return transcribe_video_to_words(
                                             vp,
                                             model_size=msize,
+                                            language=slang,
                                             speed=1.0,
                                         )
 

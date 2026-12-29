@@ -1305,14 +1305,17 @@ async def _run_item_from_stage(
 
                         precomputed_words: list[WordTiming] | None = None
                         if spec.subtitle_enabled:
-                            sub_lock = subtitle_locks.setdefault(spec.subtitle_model, asyncio.Lock())
+                            sub_lang = getattr(spec.subtitle_config, "language", "en") or "en"
+                            sub_cache_key = f"{spec.subtitle_model}:{sub_lang}"
+                            sub_lock = subtitle_locks.setdefault(sub_cache_key, asyncio.Lock())
                             async with sub_lock:
                                 if _is_cancelled():
                                     raise RenderCancelledError("Tiến trình Auto đã bị hủy.")
-                                if spec.subtitle_model not in subtitle_cache:
+                                if sub_cache_key not in subtitle_cache:
                                     def _run_whisper_queued(
                                         vp=src_video,
                                         msize=spec.subtitle_model,
+                                        slang=sub_lang,
                                         pn=preset_name,
                                     ) -> list[WordTiming]:
                                         if _is_cancelled():
@@ -1326,21 +1329,28 @@ async def _run_item_from_stage(
                                                 raise RenderCancelledError("Tiến trình Auto đã bị hủy.")
                                             preset_progress[p_idx] = 5.0
                                             _update_item_render_progress(
-                                                f"Preset '{pn}' ({p_idx + 1}/{total_presets}): Đang tạo phụ đề EN ({msize})..."
+                                                f"Preset '{pn}' ({p_idx + 1}/{total_presets}): Đang tạo phụ đề ({msize}, {slang})..."
                                             )
+                                            if slang == "en":
+                                                return transcribe_video_to_words(
+                                                    vp,
+                                                    model_size=msize,
+                                                    speed=1.0,
+                                                )
                                             return transcribe_video_to_words(
                                                 vp,
                                                 model_size=msize,
+                                                language=slang,
                                                 speed=1.0,
                                             )
 
-                                    subtitle_cache[spec.subtitle_model] = await asyncio.to_thread(
+                                    subtitle_cache[sub_cache_key] = await asyncio.to_thread(
                                         _run_whisper_queued
                                     )
                             spd = max(0.25, float(spec.speed or 1.0))
                             precomputed_words = [
                                 WordTiming(word=w.word, start=w.start / spd, end=w.end / spd)
-                                for w in subtitle_cache[spec.subtitle_model]
+                                for w in subtitle_cache[sub_cache_key]
                             ]
 
                         if _is_cancelled():

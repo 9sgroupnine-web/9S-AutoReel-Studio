@@ -62,7 +62,10 @@ export interface OutroAssetItem {
   created_at: string;
 }
 
+export type SubtitleLanguage = "auto" | "en" | "vi";
+
 export interface SubtitleConfig {
+  pos_x_percent?: number;
   pos_y_percent: number;
   font_size: number;
   font_name: string;
@@ -74,6 +77,9 @@ export interface SubtitleConfig {
   bg_opacity: number;
   highlight_active_word: boolean;
   max_words_per_line: number;
+  language?: SubtitleLanguage;
+  uppercase?: boolean;
+  style_preset?: string | null;
 }
 
 export type ImageFitMode = "contain" | "cover" | "stretch";
@@ -86,6 +92,8 @@ export interface CanvasOverlayItem {
   y_percent: number;
   opacity: number;
   z_index: number;
+  locked?: boolean;
+  visible?: boolean;
   text?: string | null;
   font_size: number;
   font_name: string;
@@ -118,7 +126,7 @@ export interface CanvasOverlayItem {
 
 export type EnhanceMode = "none" | "hd_fast" | "ai_realesrgan";
 export type BackgroundMode = "blur" | "black";
-export type WhisperModel = "base.en" | "small.en";
+export type WhisperModel = "base" | "small" | "base.en" | "small.en";
 export type TargetFps = "auto" | "24" | "30" | "60";
 export type OutputResolution = "source" | "1080x1920" | "720x1280";
 export type MotionZoomMode = "none" | "zoom_in" | "zoom_out";
@@ -142,6 +150,9 @@ export interface VideoEditExportConfig {
   audio_volume_percent: number;
   audio_normalize_loudness: boolean;
   audio_voice_clarity: boolean;
+  video_z_index?: number;
+  video_locked?: boolean;
+  video_visible?: boolean;
 }
 
 export interface StudioPresetItem {

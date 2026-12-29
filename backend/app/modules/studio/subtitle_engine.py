@@ -100,9 +100,11 @@ def build_ass_content(
     config: SubtitleConfigSchema,
     play_res: tuple[int, int] = (1080, 1920),
 ) -> str:
-    """Generate an Advanced SubStation Alpha (.ass) subtitle file positioned precisely at pos_y_percent."""
+    """Generate an Advanced SubStation Alpha (.ass) subtitle file positioned precisely at (pos_x_percent, pos_y_percent)."""
     play_w, play_h = play_res
-    pos_x = int(round(play_w / 2.0))
+    pos_x_pct = float(getattr(config, "pos_x_percent", 50.0) or 50.0)
+    use_upper = bool(getattr(config, "uppercase", False))
+    pos_x = int(round(play_w * (pos_x_pct / 100.0)))
     pos_y = int(round(play_h * (config.pos_y_percent / 100.0)))
 
     primary_col = _hex_to_ass_bgr(config.text_color, 1.0)
@@ -110,11 +112,11 @@ def build_ass_content(
     outline_col = _hex_to_ass_bgr(config.outline_color, 1.0)
     back_col = _hex_to_ass_bgr(config.bg_color, config.bg_opacity)
     border_style = 3 if config.bg_opacity >= 0.08 else 1
-    outline_w = max(1, config.outline_width) if border_style == 1 else max(6, config.outline_width + 4)
+    outline_w = max(0, config.outline_width) if border_style == 1 else max(4, config.outline_width + 2)
 
     header = (
         "[Script Info]\n"
-        "Title: AutoReel Studio Auto Subtitles\n"
+        "Title: 9S AutoReel Studio Auto Subtitles\n"
         "ScriptType: v4.00+\n"
         "WrapStyle: 0\n"
         "ScaledBorderAndShadow: yes\n"
@@ -147,7 +149,7 @@ def build_ass_content(
                     w_end = w_start + 0.08
                 tokens: list[str] = []
                 for j, tok in enumerate(grp):
-                    safe = _escape_ass_text(tok.word)
+                    safe = _escape_ass_text(tok.word.upper() if use_upper else tok.word)
                     if j == idx:
                         tokens.append(f"{{\\c{highlight_col}}}{safe}{{\\c{primary_col}}}")
                     else:
@@ -159,7 +161,9 @@ def build_ass_content(
         else:
             start_s = grp[0].start
             end_s = grp[-1].end
-            line_text = f"{pos_tag}" + " ".join(_escape_ass_text(w.word) for w in grp)
+            line_text = f"{pos_tag}" + " ".join(
+                _escape_ass_text(w.word.upper() if use_upper else w.word) for w in grp
+            )
             events.append(
                 f"Dialogue: 0,{_format_ass_time(start_s)},{_format_ass_time(end_s)},Default,,0,0,0,,{line_text}"
             )
@@ -167,11 +171,21 @@ def build_ass_content(
     return header + "\n".join(events) + "\n"
 
 
+def normalize_whisper_language(model_size: str, language: str | None) -> str | None:
+    """Resolve effective Whisper language code (None = auto-detect; .en models always use 'en')."""
+    if (model_size or "").endswith(".en"):
+        return "en"
+    lang = (language or "en").strip().lower()
+    if lang in ("", "auto"):
+        return None
+    return lang
+
+
 def transcribe_video_to_words(
     video_path: Path,
     *,
     model_size: str = "small.en",
-    language: str = "en",
+    language: str | None = "en",
     speed: float = 1.0,
     on_progress: Callable[[float], None] | None = None,
 ) -> list[WordTiming]:
@@ -182,9 +196,10 @@ def transcribe_video_to_words(
         )
 
     model = _load_whisper_model(model_size)
+    eff_lang = normalize_whisper_language(model_size, language)
     segments, info = model.transcribe(
         str(video_path),
-        language=language,
+        language=eff_lang,
         word_timestamps=True,
         vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 350},
@@ -239,7 +254,11 @@ def generate_ass_subtitles_for_video(
         precomputed_words
         if precomputed_words is not None
         else transcribe_video_to_words(
-            video_path, model_size=model_size, speed=speed, on_progress=on_progress
+            video_path,
+            model_size=model_size,
+            language=getattr(config, "language", "en"),
+            speed=speed,
+            on_progress=on_progress,
         )
     )
     groups = group_words_into_lines(words, max_words_per_line=config.max_words_per_line)

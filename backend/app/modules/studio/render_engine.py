@@ -639,6 +639,9 @@ def render_video_with_preset(
                 ass_path = cand_ass
 
         # Step 3: Resolve dynamic Banner/Frame images & composite static + timed Text/Image/Icon overlays
+        video_z_index = int(getattr(export_cfg, "video_z_index", 0) or 0)
+        video_visible = getattr(export_cfg, "video_visible", True) is not False
+        behind_overlay_png: Path | None = None
         static_overlay_png: Path | None = None
         timed_overlay_entries: list[tuple[Path, float | None, float | None]] = []
         if spec.overlays:
@@ -673,25 +676,37 @@ def render_video_with_preset(
                     if t_pct in frame_cache:
                         dyn_overlay_paths[ov.id] = frame_cache[t_pct]
 
+            visible_ovs = [ov for ov in spec.overlays if getattr(ov, "visible", True) is not False]
             static_ovs = [
                 ov
-                for ov in spec.overlays
+                for ov in visible_ovs
                 if getattr(ov, "start_seconds", None) is None and getattr(ov, "end_seconds", None) is None
             ]
+            behind_ovs = [ov for ov in static_ovs if ov.z_index < video_z_index]
+            above_ovs = [ov for ov in static_ovs if ov.z_index >= video_z_index]
             timed_ovs = sorted(
                 [
                     ov
-                    for ov in spec.overlays
+                    for ov in visible_ovs
                     if getattr(ov, "start_seconds", None) is not None
                     or getattr(ov, "end_seconds", None) is not None
                 ],
                 key=lambda item: item.z_index,
             )
-            if static_ovs:
+            if behind_ovs:
+                behind_overlay_png = render_overlays_rgba_png(
+                    target_w,
+                    target_h,
+                    behind_ovs,
+                    spec.icon_paths_by_id or {},
+                    tmp_dir / "overlays_behind.png",
+                    overlay_image_paths_by_id=dyn_overlay_paths,
+                )
+            if above_ovs:
                 static_overlay_png = render_overlays_rgba_png(
                     target_w,
                     target_h,
-                    static_ovs,
+                    above_ovs,
                     spec.icon_paths_by_id or {},
                     tmp_dir / "overlays.png",
                     overlay_image_paths_by_id=dyn_overlay_paths,
@@ -710,6 +725,10 @@ def render_video_with_preset(
         # Step 4: Build FFmpeg filter_complex graph
         has_audio = _has_audio_stream(ffprobe_path, working_video)
         inputs: list[str] = ["-i", str(working_video)]
+        behind_overlay_idx: int | None = None
+        if behind_overlay_png is not None:
+            behind_overlay_idx = len(inputs) // 2
+            inputs.extend(["-i", str(behind_overlay_png)])
         static_overlay_idx: int | None = None
         if static_overlay_png is not None:
             static_overlay_idx = len(inputs) // 2
@@ -776,7 +795,7 @@ def render_video_with_preset(
         )
         v_cur = "[v_base]"
 
-        if abs(zoom - 100.0) > 0.1 or abs(offset_x) > 0.1 or abs(offset_y) > 0.1:
+        if abs(zoom - 100.0) > 0.1 or abs(offset_x) > 0.1 or abs(offset_y) > 0.1 or behind_overlay_idx is not None or not video_visible:
             fg_w = max(16, int(round(target_w * zoom / 100.0)))
             fg_h = max(16, int(round(target_h * zoom / 100.0)))
             fg_w -= fg_w % 2
@@ -795,11 +814,21 @@ def render_video_with_preset(
                     f"[v_bg_src]drawbox=x=0:y=0:w=iw:h=ih:color=black@1:t=fill[v_bg]"
                 )
 
-            graph_parts.append(f"[v_fg_src]scale={fg_w}:{fg_h}:flags=lanczos[v_fg]")
-            graph_parts.append(
-                f"[v_bg][v_fg]overlay=(W-w)/2+({shift_x_px}):(H-h)/2+({shift_y_px}):shortest=1[v_pos]"
-            )
-            v_cur = "[v_pos]"
+            bg_cur = "[v_bg]"
+            if behind_overlay_idx is not None:
+                graph_parts.append(f"{bg_cur}[{behind_overlay_idx}:v]overlay=0:0:format=auto[v_bg_ovl]")
+                bg_cur = "[v_bg_ovl]"
+
+            if video_visible:
+                graph_parts.append(f"[v_fg_src]scale={fg_w}:{fg_h}:flags=lanczos[v_fg]")
+                graph_parts.append(
+                    f"{bg_cur}[v_fg]overlay=(W-w)/2+({shift_x_px}):(H-h)/2+({shift_y_px}):shortest=1[v_pos]"
+                )
+                v_cur = "[v_pos]"
+            else:
+                # Consume v_fg_src safely via nullsink? Avoid unused pad by only using bg_cur
+                graph_parts.append("[v_fg_src]nullsink")
+                v_cur = bg_cur
 
         # 4b-2. Smooth Ken Burns slow zoom (zoom_in | zoom_out)
         if export_cfg.motion_zoom_mode in ("zoom_in", "zoom_out") and expected_out_dur > 0.3:
