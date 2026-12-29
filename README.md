@@ -2,8 +2,6 @@
 
 Ứng dụng Desktop chạy cục bộ trên Windows hỗ trợ quản lý nhiều Facebook Fanpage (Meta Graph API / System User Token), thống kê số liệu, tự động đăng bài, cào & đăng truyện đa CMS (Feji CMS / TTC CMS / TTC Studio) và xử lý kho video media hàng loạt với FFmpeg theo kiến trúc modular.
 
-> **Nguồn mã gốc:** Tái sử dụng 100% logic mã nguồn từ nhánh `main` của [Trantoan12022004/anhtonton](https://github.com/Trantoan12022004/anhtonton) (chỉ tách tên ứng dụng, `appId`, repository auto-update và xóa URL Google Sheets mặc định của tác giả gốc). Kho nguồn không đính kèm file `LICENSE`.
-
 ## Kiến trúc công nghệ
 
 | Lớp | Công nghệ | Thư mục |
