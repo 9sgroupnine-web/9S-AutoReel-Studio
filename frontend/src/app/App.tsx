@@ -1,9 +1,7 @@
 import { useState } from "react";
 import {
-  CalendarClock,
   Clapperboard,
   Film,
-  Flag,
   Settings,
 } from "lucide-react";
 import appIcon from "../assets/app-icon.png";
@@ -11,13 +9,11 @@ import { APP_BRAND_NAME, APP_SUBTITLE } from "../shared/brand";
 import { SystemOverview } from "../features/system";
 import { ContentWarehouseModule } from "../features/content";
 import { MediaStudioModule } from "../features/media";
-import { IssuesCenterModule } from "../features/issues";
-import { AutoPostModule } from "../features/autopost";
 import { useAppUpdater } from "../features/updater/useAppUpdater";
 import { UpdateNotificationBanner } from "../features/updater/components/UpdateNotificationBanner";
 import { UpdateSidebarFooter } from "../features/updater/components/UpdateSidebarFooter";
 
-type NavItemId = "content" | "autopost" | "media" | "issues" | "system";
+type NavItemId = "content" | "media" | "system";
 
 interface NavItem {
   id: NavItemId;
@@ -32,19 +28,9 @@ const NAV_ITEMS: NavItem[] = [
     icon: <Clapperboard className="h-4 w-4" />,
   },
   {
-    id: "autopost",
-    label: "Auto Post",
-    icon: <CalendarClock className="h-4 w-4" />,
-  },
-  {
     id: "media",
     label: "Media Studio",
     icon: <Film className="h-4 w-4" />,
-  },
-  {
-    id: "issues",
-    label: "Báo lỗi",
-    icon: <Flag className="h-4 w-4" />,
   },
   {
     id: "system",
@@ -56,8 +42,6 @@ const NAV_ITEMS: NavItem[] = [
 export function App() {
   const updater = useAppUpdater();
   const [activeNav, setActiveNav] = useState<NavItemId>("content");
-  const [autopostInitialTab, setAutopostInitialTab] = useState<"compose" | "campaigns">("compose");
-  const [autopostHighlightId, setAutopostHighlightId] = useState<number | null>(null);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
@@ -81,13 +65,7 @@ export function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  if (item.id === "autopost") {
-                    setAutopostInitialTab("compose");
-                    setAutopostHighlightId(null);
-                  }
-                  setActiveNav(item.id);
-                }}
+                onClick={() => setActiveNav(item.id)}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm transition ${
                   selected
                     ? "bg-indigo-600/15 font-medium text-indigo-300"
@@ -118,19 +96,10 @@ export function App() {
           <SystemOverview updater={updater} />
         ) : activeNav === "content" ? (
           <ContentWarehouseModule />
-        ) : activeNav === "autopost" ? (
-          <AutoPostModule
-            key={`${autopostInitialTab}-${autopostHighlightId ?? "none"}`}
-            initialTab={autopostInitialTab}
-            initialHighlightCampaignId={autopostHighlightId}
-          />
-        ) : activeNav === "issues" ? (
-          <IssuesCenterModule />
         ) : (
           <MediaStudioModule
             onOpenContentTab={() => setActiveNav("content")}
             onOpenSettingsTab={() => setActiveNav("system")}
-            onOpenIssuesTab={() => setActiveNav("issues")}
           />
         )}
       </main>
