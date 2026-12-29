@@ -1,27 +1,23 @@
 import { useState } from "react";
 import {
-  BarChart3,
   CalendarClock,
   Clapperboard,
   Film,
   Flag,
-  KeyRound,
   Layers,
   Settings,
 } from "lucide-react";
 import { APP_BRAND_NAME, APP_SUBTITLE } from "../shared/brand";
 import { SystemOverview } from "../features/system";
-import { FacebookPagesModule } from "../features/facebook";
-import { FanpageAnalyticsModule } from "../features/analytics";
 import { ContentWarehouseModule } from "../features/content";
 import { MediaStudioModule } from "../features/media";
 import { IssuesCenterModule } from "../features/issues";
-import { AutoPostModule, BulkTopViewRepostModal, TopViewRepostModal } from "../features/autopost";
+import { AutoPostModule } from "../features/autopost";
 import { useAppUpdater } from "../features/updater/useAppUpdater";
 import { UpdateNotificationBanner } from "../features/updater/components/UpdateNotificationBanner";
 import { UpdateSidebarFooter } from "../features/updater/components/UpdateSidebarFooter";
 
-type NavItemId = "analytics" | "facebook" | "content" | "autopost" | "media" | "issues" | "system";
+type NavItemId = "content" | "autopost" | "media" | "issues" | "system";
 
 interface NavItem {
   id: NavItemId;
@@ -30,16 +26,6 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  {
-    id: "analytics",
-    label: "Fanpage Analytics",
-    icon: <BarChart3 className="h-4 w-4" />,
-  },
-  {
-    id: "facebook",
-    label: "Token",
-    icon: <KeyRound className="h-4 w-4" />,
-  },
   {
     id: "content",
     label: "Content",
@@ -69,18 +55,9 @@ const NAV_ITEMS: NavItem[] = [
 
 export function App() {
   const updater = useAppUpdater();
-  const [activeNav, setActiveNav] = useState<NavItemId>("analytics");
+  const [activeNav, setActiveNav] = useState<NavItemId>("content");
   const [autopostInitialTab, setAutopostInitialTab] = useState<"compose" | "campaigns">("compose");
   const [autopostHighlightId, setAutopostHighlightId] = useState<number | null>(null);
-  const [globalRepostModal, setGlobalRepostModal] = useState<{
-    pageId: number;
-    pageName: string;
-    initialReelId?: number | null;
-  } | null>(null);
-  const [bulkTopViewModal, setBulkTopViewModal] = useState<{
-    pageIds?: number[];
-    pageGroupId?: number | null;
-  } | null>(null);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
@@ -137,19 +114,6 @@ export function App() {
       <main className="flex-1 overflow-y-auto p-6 lg:p-8">
         {activeNav === "system" ? (
           <SystemOverview updater={updater} />
-        ) : activeNav === "facebook" ? (
-          <FacebookPagesModule />
-        ) : activeNav === "analytics" ? (
-          <FanpageAnalyticsModule
-            onNavigateToTokens={() => setActiveNav("facebook")}
-            onOpenTopViewRepost={(pageId, pageName) =>
-              setGlobalRepostModal({ pageId, pageName, initialReelId: null })
-            }
-            onRepostReel={(pageId, pageName, reelId) =>
-              setGlobalRepostModal({ pageId, pageName, initialReelId: reelId })
-            }
-            onOpenBulkTopViewRepost={(opts) => setBulkTopViewModal(opts ?? {})}
-          />
         ) : activeNav === "content" ? (
           <ContentWarehouseModule />
         ) : activeNav === "autopost" ? (
@@ -175,35 +139,6 @@ export function App() {
         onQuitAndInstall={updater.quitAndInstall}
         onRetryCheck={updater.checkForUpdates}
       />
-
-      {globalRepostModal && (
-        <TopViewRepostModal
-          pageId={globalRepostModal.pageId}
-          pageName={globalRepostModal.pageName}
-          initialReelId={globalRepostModal.initialReelId}
-          onClose={() => setGlobalRepostModal(null)}
-          onPublished={(campaignId) => {
-            setGlobalRepostModal(null);
-            setAutopostHighlightId(campaignId);
-            setAutopostInitialTab("campaigns");
-            setActiveNav("autopost");
-          }}
-        />
-      )}
-
-      {bulkTopViewModal && (
-        <BulkTopViewRepostModal
-          initialPageIds={bulkTopViewModal.pageIds}
-          initialPageGroupId={bulkTopViewModal.pageGroupId}
-          onClose={() => setBulkTopViewModal(null)}
-          onPublished={(campaignId) => {
-            setBulkTopViewModal(null);
-            setAutopostHighlightId(campaignId);
-            setAutopostInitialTab("campaigns");
-            setActiveNav("autopost");
-          }}
-        />
-      )}
     </div>
   );
 }
