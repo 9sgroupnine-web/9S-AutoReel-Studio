@@ -1,0 +1,47 @@
+appId: com.ninesautoreel.studio
+productName: 9S AutoReel Studio
+copyright: Copyright © 2026 9S AutoReel Studio
+directories:
+  output: ../release
+  buildResources: ../build-assets
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+
+publish:
+  - provider: github
+    owner: 9sgroupnine-web
+    repo: 9S-AutoReel-Studio
+    releaseType: release
+
+extraResources:
+  - from: ../backend/dist/anhtonton-backend
+    to: backend
+    filter:
+      - "**/*"
+  - from: ../build-assets/bin
+    to: bin
+    filter:
+      - "ffmpeg.exe"
+      - "ffprobe.exe"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: 9S-AutoReel-Studio-Setup-${version}.exe
+  verifyUpdateCodeSignature: false
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 9S AutoReel Studio
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true

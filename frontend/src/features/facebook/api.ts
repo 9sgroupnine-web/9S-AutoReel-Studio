@@ -1,0 +1,276 @@
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "../../shared/api/client";
+import type {
+  AssignableCatalogResponse,
+  BmConnection,
+  BmPageItem,
+  BmSyncResponse,
+  BmSystemUser,
+  FbTokenItem,
+  GroupSyncResponse,
+  PageAssignExecutePayload,
+  PageAssignJob,
+  PageAssignPreviewResponse,
+  PageMasterItem,
+  PageRenameJob,
+  PageRenameJobCreatePayload,
+  PagesOverviewResponse,
+  TokenBatchVerifyPayload,
+  TokenBatchVerifyResponse,
+  TokenCreatePayload,
+  TokenGroup,
+  TokenGroupCreatePayload,
+  TokenGroupUpdatePayload,
+  TokenPageLink,
+  TokenPromotePrimaryResponse,
+  TokenSyncResponse,
+  TokenUnlockPayload,
+  TokenUnlockResponse,
+  TokenUpdatePayload,
+  TokenVerifyPayload,
+  TokenVerifyResponse,
+} from "./types";
+
+export function fetchGroups(): Promise<TokenGroup[]> {
+  return apiGet<TokenGroup[]>("/facebook/groups");
+}
+
+export function createGroup(payload: TokenGroupCreatePayload): Promise<TokenGroup> {
+  return apiPost<TokenGroup>("/facebook/groups", payload);
+}
+
+export function updateGroup(
+  groupId: number,
+  payload: TokenGroupUpdatePayload,
+): Promise<TokenGroup> {
+  return apiPatch<TokenGroup>(`/facebook/groups/${groupId}`, payload);
+}
+
+export function deleteGroup(groupId: number): Promise<void> {
+  return apiDelete(`/facebook/groups/${groupId}`);
+}
+
+export function syncGroupTokens(groupId: number): Promise<GroupSyncResponse> {
+  return apiPost<GroupSyncResponse>(`/facebook/groups/${groupId}/sync`);
+}
+
+export function fetchTokens(params?: {
+  groupId?: number | null;
+  ungroupedOnly?: boolean;
+  lockedFilter?: "active" | "locked" | null;
+  search?: string;
+}): Promise<FbTokenItem[]> {
+  const query = new URLSearchParams();
+  if (params?.ungroupedOnly) {
+    query.set("ungrouped_only", "true");
+  } else if (params?.groupId !== undefined && params.groupId !== null) {
+    query.set("group_id", String(params.groupId));
+  }
+  if (params?.lockedFilter) {
+    query.set("locked_filter", params.lockedFilter);
+  }
+  if (params?.search?.trim()) {
+    query.set("search", params.search.trim());
+  }
+  const qs = query.toString();
+  return apiGet<FbTokenItem[]>(`/facebook/tokens${qs ? `?${qs}` : ""}`);
+}
+
+export function createToken(payload: TokenCreatePayload): Promise<TokenSyncResponse> {
+  return apiPost<TokenSyncResponse>("/facebook/tokens", payload);
+}
+
+export function updateToken(
+  tokenId: number,
+  payload: TokenUpdatePayload,
+): Promise<FbTokenItem> {
+  return apiPatch<FbTokenItem>(`/facebook/tokens/${tokenId}`, payload);
+}
+
+export function deleteToken(tokenId: number): Promise<void> {
+  return apiDelete(`/facebook/tokens/${tokenId}`);
+}
+
+export function syncToken(tokenId: number): Promise<TokenSyncResponse> {
+  return apiPost<TokenSyncResponse>(`/facebook/tokens/${tokenId}/sync`);
+}
+
+export function verifyToken(
+  tokenId: number,
+  payload: TokenVerifyPayload,
+): Promise<TokenVerifyResponse> {
+  return apiPost<TokenVerifyResponse>(`/facebook/tokens/${tokenId}/verify`, payload);
+}
+
+export function verifyTokensBatch(
+  payload: TokenBatchVerifyPayload,
+): Promise<TokenBatchVerifyResponse> {
+  return apiPost<TokenBatchVerifyResponse>("/facebook/tokens/verify-batch", payload);
+}
+
+export function lockToken(tokenId: number, reason?: string): Promise<FbTokenItem> {
+  return apiPost<FbTokenItem>(`/facebook/tokens/${tokenId}/lock`, { reason });
+}
+
+export function unlockToken(
+  tokenId: number,
+  payload: TokenUnlockPayload,
+): Promise<TokenUnlockResponse> {
+  return apiPost<TokenUnlockResponse>(`/facebook/tokens/${tokenId}/unlock`, payload);
+}
+
+export function promoteTokenAsPrimary(tokenId: number): Promise<TokenPromotePrimaryResponse> {
+  return apiPost<TokenPromotePrimaryResponse>(`/facebook/tokens/${tokenId}/set-primary`);
+}
+
+export function updatePageTokenPriorities(
+  pageId: number,
+  tokenIdsInOrder: number[],
+): Promise<PageMasterItem> {
+  return apiPut<PageMasterItem>(`/facebook/pages/${pageId}/token-priorities`, {
+    token_ids_in_order: tokenIdsInOrder,
+  });
+}
+
+export function fetchTokenPages(tokenId: number): Promise<TokenPageLink[]> {
+  return apiGet<TokenPageLink[]>(`/facebook/tokens/${tokenId}/pages`);
+}
+
+export function toggleTokenPage(
+  tokenId: number,
+  pageId: number,
+  isEnabled: boolean,
+): Promise<TokenPageLink> {
+  return apiPatch<TokenPageLink>(`/facebook/tokens/${tokenId}/pages/${pageId}`, {
+    is_enabled: isEnabled,
+  });
+}
+
+export function fetchPagesOverview(params: {
+  expectedTokens: number;
+  groupId?: number | null;
+  coverage?: "all" | "complete" | "missing" | "excess_or_duplicate" | "has_locked";
+  search?: string;
+}): Promise<PagesOverviewResponse> {
+  const query = new URLSearchParams();
+  query.set("expected_tokens", String(params.expectedTokens));
+  if (params.groupId !== undefined && params.groupId !== null) {
+    query.set("group_id", String(params.groupId));
+  }
+  if (params.coverage && params.coverage !== "all") {
+    query.set("coverage", params.coverage);
+  }
+  if (params.search?.trim()) {
+    query.set("search", params.search.trim());
+  }
+  return apiGet<PagesOverviewResponse>(`/facebook/pages?${query.toString()}`);
+}
+
+export function startPageRenameJob(
+  payload: PageRenameJobCreatePayload,
+): Promise<PageRenameJob> {
+  return apiPost<PageRenameJob>("/facebook/pages/rename-jobs", payload);
+}
+
+export function fetchPageRenameJob(jobId: number): Promise<PageRenameJob> {
+  return apiGet<PageRenameJob>(`/facebook/pages/rename-jobs/${jobId}`);
+}
+
+export function fetchLatestPageRenameJob(): Promise<PageRenameJob | null> {
+  return apiGet<PageRenameJob | null>("/facebook/pages/rename-jobs/latest");
+}
+
+export function cancelPageRenameJob(jobId: number): Promise<PageRenameJob> {
+  return apiPost<PageRenameJob>(`/facebook/pages/rename-jobs/${jobId}/cancel`);
+}
+
+// --- Business Manager Read-Only Directory & Local Exclusion ---
+
+export function fetchBmConnections(): Promise<BmConnection[]> {
+  return apiGet<BmConnection[]>("/facebook/bm/connections");
+}
+
+export function createBmConnection(payload: {
+  name?: string | null;
+  access_token: string;
+  business_id?: string | null;
+}): Promise<BmSyncResponse> {
+  return apiPost<BmSyncResponse>("/facebook/bm/connections", payload);
+}
+
+export function deleteBmConnection(bmId: number): Promise<void> {
+  return apiDelete(`/facebook/bm/connections/${bmId}`);
+}
+
+export function syncBmConnection(bmId: number): Promise<BmSyncResponse> {
+  return apiPost<BmSyncResponse>(`/facebook/bm/connections/${bmId}/sync`);
+}
+
+export function fetchBmSystemUsers(bmId: number): Promise<BmSystemUser[]> {
+  return apiGet<BmSystemUser[]>(`/facebook/bm/connections/${bmId}/system-users`);
+}
+
+export function fetchBmPages(
+  bmId: number,
+  params?: {
+    assignmentFilter?: "unassigned" | "assigned" | "excluded" | "active_all" | "all";
+    search?: string;
+    sortBy?: "followers_desc" | "followers_asc" | "name_asc";
+  },
+): Promise<BmPageItem[]> {
+  const qs = new URLSearchParams();
+  if (params?.assignmentFilter) qs.set("assignment_filter", params.assignmentFilter);
+  if (params?.search?.trim()) qs.set("search", params.search.trim());
+  if (params?.sortBy) qs.set("sort_by", params.sortBy);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiGet<BmPageItem[]>(`/facebook/bm/connections/${bmId}/pages${suffix}`);
+}
+
+export function setBmPageExcluded(
+  bmId: number,
+  fbPageId: string,
+  payload: { exclude: boolean; reason?: string | null },
+): Promise<BmPageItem> {
+  return apiPost<BmPageItem>(`/facebook/bm/connections/${bmId}/pages/${fbPageId}/exclude`, payload);
+}
+
+export function bulkSetBmPagesExcluded(
+  bmId: number,
+  payload: { fb_page_ids: string[]; exclude: boolean; reason?: string | null },
+): Promise<{ updated_count: number }> {
+  return apiPost<{ updated_count: number }>(
+    `/facebook/bm/connections/${bmId}/pages/bulk-exclude`,
+    payload,
+  );
+}
+
+// --- Safe Bulk Page Assign to Token ---
+
+export function fetchAssignableCatalog(params?: {
+  bmId?: number;
+  search?: string;
+}): Promise<AssignableCatalogResponse> {
+  const qs = new URLSearchParams();
+  if (params?.bmId !== undefined) qs.set("bm_id", String(params.bmId));
+  if (params?.search?.trim()) qs.set("search", params.search.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiGet<AssignableCatalogResponse>(`/facebook/pages/assign/catalog${suffix}`);
+}
+
+export function previewAssignPages(payload: {
+  fb_page_ids: string[];
+  token_ids: number[];
+}): Promise<PageAssignPreviewResponse> {
+  return apiPost<PageAssignPreviewResponse>("/facebook/pages/assign/preview", payload);
+}
+
+export function startAssignPagesJob(payload: PageAssignExecutePayload): Promise<PageAssignJob> {
+  return apiPost<PageAssignJob>("/facebook/pages/assign", payload);
+}
+
+export function fetchLatestAssignJob(): Promise<PageAssignJob | null> {
+  return apiGet<PageAssignJob | null>("/facebook/pages/assign/jobs/latest");
+}
+
+export function cancelAssignPagesJob(jobId: number): Promise<PageAssignJob> {
+  return apiPost<PageAssignJob>(`/facebook/pages/assign/jobs/${jobId}/cancel`);
+}
