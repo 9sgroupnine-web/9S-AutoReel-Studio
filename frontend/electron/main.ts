@@ -694,6 +694,9 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    if (process.platform === "win32") {
+      app.setAppUserModelId("com.ninesautoreel.studio");
+    }
     try {
       await startElectronBridgeServer();
     } catch {
