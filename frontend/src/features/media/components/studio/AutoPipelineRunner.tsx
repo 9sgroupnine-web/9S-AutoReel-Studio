@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clapperboard,
   Clock,
+  Cookie,
   Copy,
   ExternalLink,
   FileSpreadsheet,
@@ -28,8 +29,10 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Upload,
   Wand2,
   Wrench,
+  X,
 } from "lucide-react";
 import { getBackendBaseUrl } from "../../../../shared/api/client";
 import { VideoPreviewModal, type VideoFileItem } from "../../../../shared/components/media";
@@ -50,20 +53,26 @@ import {
 } from "../story/ReportSiteIssueModal";
 import {
   cancelAutoPipelineJob,
+  clearPythonFbSession,
   deleteAutoPipelineJob,
   downloadAutoPipelineExcel,
   exportAutoPipelineBundle,
   fetchActiveStudioJob,
   fetchAutoPipelineJobDetail,
   fetchAutoPipelineJobs,
+  fetchPythonFbSessionStatus,
   fetchStudioPresets,
   fetchStudioSettings,
+  importPythonFbCookiesFromBrowser,
+  loginPythonFbWithPlaywright,
   pauseAutoPipelineJob,
   registerElectronBridge,
   resumeAutoPipelineItem,
   resumeAutoPipelineJob,
+  savePythonFbCookies,
   scanAutoPipelineItemComments,
   startAutoPipelineJob,
+  type PythonFbSessionStatus,
 } from "./api";
 import type { AutoPipelineItem, AutoPipelineJob, StudioPresetItem } from "./types";
 
@@ -123,8 +132,14 @@ export function AutoPipelineRunner({
   const [chapterUrlDrafts, setChapterUrlDrafts] = useState<Record<number, string>>({});
   const [expandedCaptions, setExpandedCaptions] = useState<Record<number, boolean>>({});
   const [resumingItemId, setResumingItemId] = useState<number | null>(null);
+  const resumingItemRef = useRef<number | null>(null);
   const [scanningCommentItemId, setScanningCommentItemId] = useState<number | null>(null);
   const [fbLoggedIn, setFbLoggedIn] = useState<boolean | null>(null);
+  const [fbModalOpen, setFbModalOpen] = useState(false);
+  const [pyFbStatus, setPyFbStatus] = useState<PythonFbSessionStatus | null>(null);
+  const [fbCookiesDraft, setFbCookiesDraft] = useState("");
+  const [fbActionBusy, setFbActionBusy] = useState(false);
+  const [fbModalMsg, setFbModalMsg] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [previewState, setPreviewState] = useState<{
@@ -133,6 +148,16 @@ export function AutoPipelineRunner({
   } | null>(null);
   const [reportDefaults, setReportDefaults] = useState<ReportSiteIssueDefaults | null>(null);
   const [banner, setBanner] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+
+  const refreshPythonFbStatus = async () => {
+    try {
+      const st = await fetchPythonFbSessionStatus();
+      setPyFbStatus(st);
+      setFbLoggedIn(Boolean(st.logged_in));
+    } catch {
+      // ignore if backend does not expose python fb-session endpoint
+    }
+  };
 
   useEffect(() => {
     void getBackendBaseUrl().then(setBackendBaseUrl);
@@ -152,6 +177,8 @@ export function AutoPipelineRunner({
           .getFacebookSessionStatus()
           .then((st) => setFbLoggedIn(Boolean(st.logged_in)))
           .catch(() => undefined);
+      } else {
+        void refreshPythonFbStatus();
       }
     };
     refreshFbStatus();
@@ -491,11 +518,13 @@ export function AutoPipelineRunner({
   };
 
   const handleResumeWithStoryUrl = async (item: AutoPipelineItem) => {
+    if (resumingItemRef.current !== null) return;
     const url = (storyUrlDrafts[item.id] ?? item.story_url ?? "").trim();
     if (!url) {
       setBanner({ tone: "error", text: "Vui lòng nhập Link Truyện hợp lệ trước khi bấm Cào tiếp." });
       return;
     }
+    resumingItemRef.current = item.id;
     setResumingItemId(item.id);
     try {
       await resumeAutoPipelineItem(item.id, {
@@ -511,11 +540,13 @@ export function AutoPipelineRunner({
     } catch (err) {
       setBanner({ tone: "error", text: err instanceof Error ? err.message : "Lỗi chạy tiếp." });
     } finally {
+      resumingItemRef.current = null;
       setResumingItemId(null);
     }
   };
 
   const handleResumeWithChapterUrl = async (item: AutoPipelineItem) => {
+    if (resumingItemRef.current !== null) return;
     const chUrl = (chapterUrlDrafts[item.id] ?? item.first_chapter_url ?? "").trim();
     if (!chUrl) {
       setBanner({
@@ -524,6 +555,7 @@ export function AutoPipelineRunner({
       });
       return;
     }
+    resumingItemRef.current = item.id;
     setResumingItemId(item.id);
     try {
       await resumeAutoPipelineItem(item.id, {
@@ -539,7 +571,115 @@ export function AutoPipelineRunner({
     } catch (err) {
       setBanner({ tone: "error", text: err instanceof Error ? err.message : "Lỗi chạy tiếp." });
     } finally {
+      resumingItemRef.current = null;
       setResumingItemId(null);
+    }
+  };
+
+  const handleOpenFbLogin = () => {
+    if (window.desktopApi) {
+      void openInApp(
+        "https://www.facebook.com",
+        "Đăng nhập Facebook (dùng để tự bắt link ở Comment & tải Reels)",
+      );
+      return;
+    }
+    setFbModalMsg(null);
+    setFbModalOpen(true);
+    void refreshPythonFbStatus();
+  };
+
+  const handlePyFbPlaywrightLogin = async () => {
+    setFbActionBusy(true);
+    setFbModalMsg({
+      tone: "ok",
+      text: "Đang mở cửa sổ trình duyệt để bạn đăng nhập Facebook... Hãy đăng nhập xong rồi chờ cửa sổ tự lưu cookie.",
+    });
+    try {
+      const st = await loginPythonFbWithPlaywright();
+      setPyFbStatus(st);
+      setFbLoggedIn(Boolean(st.logged_in));
+      setFbModalMsg({ tone: "ok", text: st.message });
+    } catch (err) {
+      setFbModalMsg({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Không thể đăng nhập qua Playwright.",
+      });
+    } finally {
+      setFbActionBusy(false);
+    }
+  };
+
+  const handlePyFbImportBrowser = async (
+    browser: "auto" | "firefox" | "edge" | "chrome" | "brave",
+  ) => {
+    setFbActionBusy(true);
+    setFbModalMsg(null);
+    try {
+      const st = await importPythonFbCookiesFromBrowser(browser);
+      setPyFbStatus(st);
+      setFbLoggedIn(Boolean(st.logged_in));
+      setFbModalMsg({ tone: "ok", text: st.message });
+    } catch (err) {
+      setFbModalMsg({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Không tự lấy được cookie từ trình duyệt.",
+      });
+    } finally {
+      setFbActionBusy(false);
+    }
+  };
+
+  const handlePyFbSaveCookies = async () => {
+    if (!fbCookiesDraft.trim()) {
+      setFbModalMsg({
+        tone: "error",
+        text: "Hãy dán nội dung Netscape cookies.txt, JSON (Cookie-Editor) hoặc chuỗi 'c_user=...; xs=...'.",
+      });
+      return;
+    }
+    setFbActionBusy(true);
+    setFbModalMsg(null);
+    try {
+      const st = await savePythonFbCookies(fbCookiesDraft);
+      setPyFbStatus(st);
+      setFbLoggedIn(Boolean(st.logged_in));
+      setFbCookiesDraft("");
+      setFbModalMsg({ tone: "ok", text: st.message });
+    } catch (err) {
+      setFbModalMsg({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Cookie không hợp lệ.",
+      });
+    } finally {
+      setFbActionBusy(false);
+    }
+  };
+
+  const handlePyFbCookieFileChange = async (file: File | null) => {
+    if (!file) return;
+    const txt = await file.text();
+    setFbCookiesDraft(txt);
+    setFbModalMsg({
+      tone: "ok",
+      text: `Đã đọc file '${file.name}'. Bấm 'Lưu cookie Facebook' để kích hoạt.`,
+    });
+  };
+
+  const handlePyFbClear = async () => {
+    setFbActionBusy(true);
+    try {
+      const st = await clearPythonFbSession();
+      setPyFbStatus(st);
+      setFbLoggedIn(Boolean(st.logged_in));
+      setFbModalMsg({ tone: "ok", text: "Đã xoá phiên cookie Facebook." });
+    } catch (err) {
+      setFbModalMsg({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Không thể xoá cookie.",
+      });
+    } finally {
+      setFbActionBusy(false);
     }
   };
 
@@ -657,13 +797,8 @@ export function AutoPipelineRunner({
           </span>
           <button
             type="button"
-            onClick={() =>
-              void openInApp(
-                "https://www.facebook.com",
-                "Đăng nhập Facebook (dùng để tự bắt link ở Comment & tải Reels)",
-              )
-            }
-            title="Đăng nhập Facebook 1 lần trong trình duyệt tích hợp để tự động quét link truyện ở comment và tải các Reels yêu cầu đăng nhập"
+            onClick={handleOpenFbLogin}
+            title="Đăng nhập Facebook 1 lần để tự động quét caption, link truyện ở comment và tải các Reels yêu cầu đăng nhập"
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition ${
               fbLoggedIn
                 ? "border-sky-500/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
@@ -1903,6 +2038,163 @@ export function AutoPipelineRunner({
           }
           onClose={() => setPreviewState(null)}
         />
+      )}
+
+      {/* Python Edition Facebook Login / Cookie Modal */}
+      {fbModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl border border-zinc-700 bg-zinc-900 p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-zinc-800 pb-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <LogIn className="h-4 w-4 text-sky-400" />
+                  Đăng nhập Facebook (Quét Caption &amp; Comment)
+                </h3>
+                <p className="mt-0.5 text-[11px] text-zinc-400">
+                  Phiên đăng nhập được lưu cục bộ trên máy bạn để quét caption, bình luận lấy link truyện và tải Reels.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFbModalOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-3">
+              <div
+                className={`rounded-xl border px-3 py-2 text-[11px] ${
+                  pyFbStatus?.logged_in
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                }`}
+              >
+                <div className="font-semibold">
+                  {pyFbStatus?.logged_in
+                    ? `Đã kết nối Facebook (${pyFbStatus.cookie_count} cookies · ${pyFbStatus.source ?? "local"})`
+                    : "Chưa kết nối phiên Facebook"}
+                </div>
+                {pyFbStatus?.message && (
+                  <div className="mt-0.5 opacity-90">{pyFbStatus.message}</div>
+                )}
+                {pyFbStatus && !pyFbStatus.playwright_available && (
+                  <div className="mt-1 rounded bg-black/30 px-2 py-1 text-[10.5px] text-amber-100">
+                    Để quét bình luận động (JS) tốt nhất trên bản Python, chạy thêm:{" "}
+                    <code className="font-mono text-sky-300">pip install playwright</code>{" "}
+                    (tự dùng Edge/Chrome có sẵn trên máy).
+                  </div>
+                )}
+              </div>
+
+              {fbModalMsg && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-[11px] ${
+                    fbModalMsg.tone === "ok"
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                      : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+                  }`}
+                >
+                  {fbModalMsg.text}
+                </div>
+              )}
+
+              {/* Cách 1: Playwright browser window */}
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="mb-1.5 text-[11px] font-semibold text-zinc-200">
+                  Cách 1 (Khuyên dùng): Đăng nhập qua cửa sổ trình duyệt riêng
+                </div>
+                <button
+                  type="button"
+                  disabled={fbActionBusy || !pyFbStatus?.playwright_available}
+                  onClick={() => void handlePyFbPlaywrightLogin()}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 px-3 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {fbActionBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <LogIn className="h-3.5 w-3.5" />
+                  )}
+                  {pyFbStatus?.playwright_available
+                    ? "Mở trình duyệt đăng nhập Facebook tự động"
+                    : "Cần cài playwright (pip install playwright)"}
+                </button>
+              </div>
+
+              {/* Cách 2: Tự lấy từ trình duyệt có sẵn */}
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="mb-1.5 text-[11px] font-semibold text-zinc-200">
+                  Cách 2: Tự lấy cookie từ trình duyệt đang cài trên máy
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(["auto", "firefox", "edge", "chrome", "brave"] as const).map((b) => (
+                    <button
+                      key={b}
+                      type="button"
+                      disabled={fbActionBusy}
+                      onClick={() => void handlePyFbImportBrowser(b)}
+                      className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      {b === "auto"
+                        ? "Tự động"
+                        : b.charAt(0).toUpperCase() + b.slice(1)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Cách 3: Dán / Tải file cookies.txt */}
+              <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
+                    <Cookie className="h-3.5 w-3.5 text-amber-400" />
+                    Cách 3: Dán Cookie / Upload file cookies.txt
+                  </span>
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10.5px] text-zinc-200 hover:bg-zinc-800">
+                    <Upload className="h-3 w-3" />
+                    Chọn file .txt
+                    <input
+                      type="file"
+                      accept=".txt,.json"
+                      className="hidden"
+                      onChange={(e) => void handlePyFbCookieFileChange(e.target.files?.[0] ?? null)}
+                    />
+                  </label>
+                </div>
+                <textarea
+                  rows={3}
+                  value={fbCookiesDraft}
+                  onChange={(e) => setFbCookiesDraft(e.target.value)}
+                  placeholder="Dán Netscape cookies.txt, JSON (Cookie-Editor), hoặc chuỗi c_user=...; xs=...;"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-[10.5px] text-zinc-200 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={fbActionBusy || !fbCookiesDraft.trim()}
+                    onClick={() => void handlePyFbSaveCookies()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Lưu cookie Facebook
+                  </button>
+                  {pyFbStatus?.logged_in && (
+                    <button
+                      type="button"
+                      disabled={fbActionBusy}
+                      onClick={() => void handlePyFbClear()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Xoá cookie
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

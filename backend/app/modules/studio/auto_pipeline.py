@@ -27,7 +27,7 @@ from app.modules.content.exporter import (
     status_to_vietnamese_label,
     write_content_excel_to_path,
 )
-from app.modules.content.models import ContentProject, ContentSource
+from app.modules.content.models import ContentItem, ContentProject, ContentSource
 from app.modules.content.schemas import (
     ContentBundleExportResponse,
     ContentItemCreate,
@@ -75,6 +75,11 @@ MAX_AUTO_CONCURRENCY = 8
 
 _auto_tasks: set[asyncio.Task[Any]] = set()
 _auto_tasks_by_id: dict[int, asyncio.Task[Any]] = {}
+_auto_item_tasks_by_id: dict[int, asyncio.Task[Any]] = {}
+_auto_item_tasks_by_job_id: dict[int, set[asyncio.Task[Any]]] = {}
+_auto_active_item_ids: set[int] = set()
+_auto_active_items_lock = threading.Lock()
+_auto_content_save_lock = threading.Lock()
 # Graceful pause flag: active items finish cleanly, pending items pause and save state
 _auto_pause_requested: set[int] = set()
 # Immediate cancel event: aborts active download / scrape / FFmpeg subprocesses immediately
@@ -84,6 +89,61 @@ _auto_procs_lock = threading.Lock()
 _auto_active_story_ids: dict[int, set[int]] = {}
 _auto_stories_lock = threading.Lock()
 _live_auto_progress: dict[int, tuple[float, str]] = {}
+
+
+def _has_live_task_for_job(job_id: int) -> bool:
+    task = _auto_tasks_by_id.get(job_id)
+    if task is not None and not task.done():
+        return True
+    item_tasks = _auto_item_tasks_by_job_id.get(job_id)
+    if item_tasks and any(not t.done() for t in list(item_tasks)):
+        return True
+    return False
+
+
+def _find_existing_content_for_auto_preset(
+    db: Session,
+    *,
+    content_source_id: int | None,
+    batch_slug: str,
+    reels_url: str,
+    preset_id: int,
+) -> ContentItem | None:
+    """Find an already-saved ContentItem for the same Auto Pipeline item + preset."""
+    candidates: list[ContentItem] = []
+    if content_source_id is not None:
+        candidates.extend(
+            db.execute(
+                select(ContentItem)
+                .where(
+                    ContentItem.source_id == content_source_id,
+                    ContentItem.preset_id == preset_id,
+                    ContentItem.origin_mode == "option2_auto",
+                )
+                .order_by(ContentItem.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+    if not candidates and batch_slug and reels_url:
+        candidates.extend(
+            db.execute(
+                select(ContentItem)
+                .where(
+                    ContentItem.batch_id == batch_slug,
+                    ContentItem.source_reels_url == reels_url,
+                    ContentItem.preset_id == preset_id,
+                    ContentItem.origin_mode == "option2_auto",
+                )
+                .order_by(ContentItem.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+    for row in candidates:
+        if row.video_path and Path(row.video_path).is_file():
+            return row
+    return candidates[0] if candidates else None
 
 URL_RE = re.compile(
     r"(?i)\b(?:https?://[^\s<>'\"()\[\]]+|www\.[a-z0-9.-]+\.[a-z]{2,}(?:/[^\s<>'\"()\[\]]*)?)"
@@ -536,8 +596,7 @@ def recover_orphaned_auto_jobs(db: Session, *, force_all: bool = False) -> int:
     recovered = 0
     now = _utcnow()
     for job in stuck_jobs:
-        task = _auto_tasks_by_id.get(job.id)
-        if not force_all and task is not None and not task.done():
+        if not force_all and _has_live_task_for_job(job.id):
             continue
         items = (
             db.execute(select(StudioAutoItem).where(StudioAutoItem.job_id == job.id))
@@ -630,8 +689,7 @@ def pause_auto_pipeline_job(db: Session, job_id: int) -> AutoPipelineJobOut:
     in_flight = [
         it for it in items if it.status in ("downloading", "scraping_story", "rendering")
     ]
-    task = _auto_tasks_by_id.get(job_id)
-    has_live_task = task is not None and not task.done()
+    has_live_task = _has_live_task_for_job(job_id)
 
     if in_flight and has_live_task:
         # Mark not-yet-started items as paused right away; in-flight items finish cleanly
@@ -859,11 +917,18 @@ async def _run_item_from_stage(
                 db_c.commit()
                 _refresh_job_status(db_c, it_c.job_id)
 
+    with _auto_active_items_lock:
+        if item_id in _auto_active_item_ids:
+            return
+        _auto_active_item_ids.add(item_id)
+
     try:
         # Load job & item snapshot
         with session_factory() as db:
             item = db.get(StudioAutoItem, item_id)
             if item is None or item.status == "cancelled" or _is_cancelled():
+                return
+            if item.status == "completed":
                 return
             job = db.get(StudioAutoJob, item.job_id)
             if job is None or job.status == "cancelled":
@@ -880,7 +945,11 @@ async def _run_item_from_stage(
             )
             effective_max_chapters = getattr(job, "max_chapters", None)
             job_project_id = getattr(job, "project_id", None)
-            preset_ids = [int(x) for x in json.loads(job.preset_ids_json or "[]") if str(x).isdigit()]
+            preset_ids = list(
+                dict.fromkeys(
+                    int(x) for x in json.loads(job.preset_ids_json or "[]") if str(x).isdigit()
+                )
+            )
             reels_url = item.reels_url
 
         effective_render_sem = (
@@ -1242,7 +1311,8 @@ async def _run_item_from_stage(
                 db.commit()
                 _refresh_job_status(db, job_id)
 
-            # Build map of already-completed presets so resume never duplicates finished renders
+            # Build map of already-completed presets from item JSON AND ContentItem DB rows
+            # so resume/retry never renders or inserts duplicate videos for the same preset.
             completed_by_pid: dict[int, dict[str, Any]] = {}
             for entry in existing_outputs:
                 pid_val = entry.get("preset_id")
@@ -1254,6 +1324,28 @@ async def _run_item_from_stage(
                     and Path(str(out_vp)).is_file()
                 ):
                     completed_by_pid[int(pid_val)] = entry
+
+            with session_factory() as db_chk:
+                for pid in preset_ids:
+                    if pid in completed_by_pid:
+                        continue
+                    existing_c = _find_existing_content_for_auto_preset(
+                        db_chk,
+                        content_source_id=content_source_id,
+                        batch_slug=batch_slug,
+                        reels_url=reels_url,
+                        preset_id=pid,
+                    )
+                    if existing_c is not None and existing_c.video_path and Path(existing_c.video_path).is_file():
+                        completed_by_pid[pid] = {
+                            "preset_id": pid,
+                            "preset_name": existing_c.preset_name or f"Preset #{pid}",
+                            "status": "completed",
+                            "output_video_path": str(Path(existing_c.video_path).resolve()),
+                            "content_item_id": existing_c.id,
+                            "encoder_used": None,
+                            "error_message": None,
+                        }
 
             subtitle_cache: dict[str, list[WordTiming]] = {}
             subtitle_locks: dict[str, asyncio.Lock] = {}
@@ -1273,10 +1365,19 @@ async def _run_item_from_stage(
 
             async def _persist_incremental_outputs() -> None:
                 async with outputs_lock:
-                    ordered = [results_by_pid[pid] for pid in preset_ids if pid in results_by_pid]
                     with session_factory() as db_inc:
                         it_inc = db_inc.get(StudioAutoItem, item_id)
                         if it_inc is not None:
+                            merged: dict[int, dict[str, Any]] = {}
+                            for prev_e in _parse_rendered_outputs(it_inc.rendered_outputs_json):
+                                prev_pid = prev_e.get("preset_id")
+                                if prev_pid is not None and prev_e.get("status") == "completed":
+                                    merged[int(prev_pid)] = prev_e
+                            for pid_k, val_e in results_by_pid.items():
+                                if pid_k in merged and merged[pid_k].get("status") == "completed":
+                                    continue
+                                merged[pid_k] = val_e
+                            ordered = [merged[pid] for pid in preset_ids if pid in merged]
                             it_inc.rendered_outputs_json = json.dumps(ordered, ensure_ascii=False)
                             it_inc.updated_at = _utcnow()
                             db_inc.commit()
@@ -1404,30 +1505,54 @@ async def _run_item_from_stage(
                         if _is_cancelled():
                             raise RenderCancelledError("Tiến trình Auto đã bị hủy.")
 
-                        with session_factory() as db_save:
-                            c_row = content_service.create_content_record(
-                                db_save,
-                                ContentItemCreate(
-                                    project_id=job_project_id,
-                                    source_id=content_source_id,
-                                    title=out_stem,
-                                    video_path=str(render_res.output_path.resolve()),
-                                    original_video_path=str(src_video.resolve()),
-                                    caption=final_cap,
-                                    first_chapter_url=first_ch_url,
-                                    source_reels_url=reels_url,
-                                    source_story_url=source_story_url,
-                                    total_chapters=total_chapters,
-                                    cover_image_url=cover_image_url,
+                        duplicate_out_to_remove: Path | None = None
+                        resolved_out_path = str(render_res.output_path.resolve())
+                        with _auto_content_save_lock:
+                            with session_factory() as db_save:
+                                existing_c = _find_existing_content_for_auto_preset(
+                                    db_save,
+                                    content_source_id=content_source_id,
+                                    batch_slug=batch_slug,
+                                    reels_url=reels_url,
                                     preset_id=pid,
-                                    preset_name=preset_name,
-                                    batch_id=batch_slug,
-                                    origin_mode="option2_auto",
-                                    status="ready",
-                                ),
-                                commit=True,
-                            )
-                            content_id = c_row.id
+                                )
+                                if existing_c is not None and existing_c.video_path and Path(existing_c.video_path).is_file():
+                                    content_id = existing_c.id
+                                    existing_resolved = str(Path(existing_c.video_path).resolve())
+                                    if existing_resolved != resolved_out_path:
+                                        duplicate_out_to_remove = render_res.output_path
+                                    resolved_out_path = existing_resolved
+                                else:
+                                    c_row = content_service.create_content_record(
+                                        db_save,
+                                        ContentItemCreate(
+                                            project_id=job_project_id,
+                                            source_id=content_source_id,
+                                            title=out_stem,
+                                            video_path=resolved_out_path,
+                                            original_video_path=str(src_video.resolve()),
+                                            caption=final_cap,
+                                            first_chapter_url=first_ch_url,
+                                            source_reels_url=reels_url,
+                                            source_story_url=source_story_url,
+                                            total_chapters=total_chapters,
+                                            cover_image_url=cover_image_url,
+                                            preset_id=pid,
+                                            preset_name=preset_name,
+                                            batch_id=batch_slug,
+                                            origin_mode="option2_auto",
+                                            status="ready",
+                                        ),
+                                        commit=True,
+                                    )
+                                    content_id = c_row.id
+
+                        if duplicate_out_to_remove is not None:
+                            try:
+                                if duplicate_out_to_remove.is_file():
+                                    duplicate_out_to_remove.unlink(missing_ok=True)
+                            except OSError:
+                                pass
 
                         preset_progress[p_idx] = 100.0
                         _update_item_render_progress(
@@ -1437,7 +1562,7 @@ async def _run_item_from_stage(
                             "preset_id": pid,
                             "preset_name": preset_name,
                             "status": "completed",
-                            "output_video_path": str(render_res.output_path.resolve()),
+                            "output_video_path": resolved_out_path,
                             "content_item_id": content_id,
                             "encoder_used": render_res.encoder_used,
                             "error_message": None,
@@ -1491,11 +1616,24 @@ async def _run_item_from_stage(
                 _mark_item_cancelled()
                 return
 
-            ok_count = sum(1 for o in rendered_outputs if o.get("status") == "completed")
-
             with session_factory() as db:
                 it = db.get(StudioAutoItem, item_id)
                 if it is not None:
+                    merged_final: dict[int, dict[str, Any]] = {}
+                    for prev_e in _parse_rendered_outputs(it.rendered_outputs_json):
+                        prev_pid = prev_e.get("preset_id")
+                        if prev_pid is not None and prev_e.get("status") == "completed":
+                            merged_final[int(prev_pid)] = prev_e
+                    for cur_e in rendered_outputs:
+                        cur_pid = cur_e.get("preset_id")
+                        if cur_pid is None:
+                            continue
+                        pid_int = int(cur_pid)
+                        if pid_int in merged_final and merged_final[pid_int].get("status") == "completed":
+                            continue
+                        merged_final[pid_int] = cur_e
+                    rendered_outputs = [merged_final[pid] for pid in preset_ids if pid in merged_final]
+                    ok_count = sum(1 for o in rendered_outputs if o.get("status") == "completed")
                     it.rendered_outputs_json = json.dumps(rendered_outputs, ensure_ascii=False)
                     if ok_count > 0:
                         it.status = "completed"
@@ -1541,6 +1679,8 @@ async def _run_item_from_stage(
                 _refresh_job_status(db, job_id_fallback)
     finally:
         _live_auto_progress.pop(item_id, None)
+        with _auto_active_items_lock:
+            _auto_active_item_ids.discard(item_id)
 
 
 async def _run_auto_job(
@@ -1893,7 +2033,11 @@ async def resume_auto_pipeline_job(
 
         item_stage_map: dict[int, str] = {}
         now = _utcnow()
+        with _auto_active_items_lock:
+            active_items_snapshot = set(_auto_active_item_ids)
         for it in items:
+            if it.id in active_items_snapshot:
+                continue
             if it.status in runnable_statuses:
                 stage = _resolve_item_resume_stage(it)
                 item_stage_map[it.id] = stage
@@ -1956,91 +2100,127 @@ async def resume_auto_pipeline_item(
     fetcher: StoryHttpFetcher | None = None,
     cms_client: CmsApiClient | None = None,
 ) -> AutoPipelineItemOut:
-    item = db.get(StudioAutoItem, item_id)
-    if item is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Không tìm thấy dòng Reels trong tiến trình Auto.",
-        )
-    ensure_no_other_studio_job_running(db, exclude_auto_job_id=item.job_id)
-    if item.status in ("downloading", "scraping_story", "rendering"):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Dòng này đang chạy, vui lòng chờ hoàn tất bước hiện tại.",
-        )
-    if item.status == "download_failed" and not item.downloaded_video_path:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Video tải bị lỗi nên dòng này đã dừng lại.",
-        )
-
-    if payload.story_url is not None and payload.story_url.strip():
-        item.story_url = payload.story_url.strip()
-    if payload.story_title is not None and payload.story_title.strip():
-        item.story_title = payload.story_title.strip()[:255]
-    if payload.total_chapters is not None:
-        item.total_chapters = payload.total_chapters
-
-    # Decide which stage to resume from
-    if payload.first_chapter_url is not None and payload.first_chapter_url.strip():
-        item.first_chapter_url = payload.first_chapter_url.strip()
-        start_stage = "render"
-    elif payload.skip_scrape:
-        start_stage = "render"
-    else:
-        if not (item.story_url and item.story_url.strip()):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Vui lòng nhập Link Truyện hoặc nhập trực tiếp Link Chương 1.",
-            )
-        start_stage = "scrape"
-
-    item.error_message = None
-    item.status = "scraping_story" if start_stage == "scrape" else "rendering"
-    item.progress_message = (
-        "Đang cào & đăng truyện từ link bạn nhập..."
-        if start_stage == "scrape"
-        else "Đang render Preset & lưu vào Tab Content..."
-    )
-    item.updated_at = _utcnow()
-    db.commit()
-    _refresh_job_status(db, item.job_id)
-
     dl = downloader or get_video_downloader()
     ft = fetcher or get_story_fetcher()
     cm = cms_client or get_cms_client()
 
-    if inline:
-        inline_factory = sessionmaker(bind=db.get_bind(), autoflush=False, autocommit=False)
-        await _run_item_from_stage(
-            item_id,
-            start_stage=start_stage,
-            downloader=dl,
-            fetcher=ft,
-            cms_client=cm,
-            session_factory=inline_factory,
-            translate_to_en_override=payload.translate_to_en,
-        )
-        db.expire_all()
-        updated = db.get(StudioAutoItem, item_id)
-        assert updated is not None
-        return _serialize_auto_item(updated)
+    with STUDIO_JOB_START_LOCK:
+        item = db.get(StudioAutoItem, item_id)
+        if item is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Không tìm thấy dòng Reels trong tiến trình Auto.",
+            )
+        job_id = item.job_id
+        ensure_no_other_studio_job_running(db, exclude_auto_job_id=job_id)
 
-    task = asyncio.create_task(
-        _run_item_from_stage(
-            item_id,
-            start_stage=start_stage,
-            downloader=dl,
-            fetcher=ft,
-            cms_client=cm,
-            session_factory=SessionLocal,
-            translate_to_en_override=payload.translate_to_en,
+        existing_item_task = _auto_item_tasks_by_id.get(item_id)
+        with _auto_active_items_lock:
+            is_item_active = item_id in _auto_active_item_ids
+        if (
+            is_item_active
+            or (existing_item_task is not None and not existing_item_task.done())
+            or item.status in ("downloading", "scraping_story", "rendering")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Dòng này đang chạy, vui lòng chờ hoàn tất bước hiện tại.",
+            )
+        if item.status == "completed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Dòng này đã hoàn thành và đã lưu vào Tab Content.",
+            )
+        if item.status == "download_failed" and not item.downloaded_video_path:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Video tải bị lỗi nên dòng này đã dừng lại.",
+            )
+
+        if payload.story_url is not None and payload.story_url.strip():
+            item.story_url = payload.story_url.strip()
+        if payload.story_title is not None and payload.story_title.strip():
+            item.story_title = payload.story_title.strip()[:255]
+        if payload.total_chapters is not None:
+            item.total_chapters = payload.total_chapters
+
+        # Decide which stage to resume from
+        if payload.first_chapter_url is not None and payload.first_chapter_url.strip():
+            item.first_chapter_url = payload.first_chapter_url.strip()
+            start_stage = "render"
+        elif payload.skip_scrape:
+            start_stage = "render"
+        else:
+            if not (item.story_url and item.story_url.strip()):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Vui lòng nhập Link Truyện hoặc nhập trực tiếp Link Chương 1.",
+                )
+            start_stage = "scrape"
+
+        item.error_message = None
+        item.status = "scraping_story" if start_stage == "scrape" else "rendering"
+        item.progress_message = (
+            "Đang cào & đăng truyện từ link bạn nhập..."
+            if start_stage == "scrape"
+            else "Đang render Preset & lưu vào Tab Content..."
         )
+        item.updated_at = _utcnow()
+        db.commit()
+        _refresh_job_status(db, job_id)
+
+        if not inline:
+            if not _has_live_task_for_job(job_id):
+                _auto_pause_requested.discard(job_id)
+                _auto_cancel_events[job_id] = threading.Event()
+            cancel_ev = _auto_cancel_events.setdefault(job_id, threading.Event())
+            bg_factory = sessionmaker(bind=db.get_bind(), autoflush=False, autocommit=False)
+            task = asyncio.create_task(
+                _run_item_from_stage(
+                    item_id,
+                    start_stage=start_stage,
+                    downloader=dl,
+                    fetcher=ft,
+                    cms_client=cm,
+                    session_factory=bg_factory,
+                    translate_to_en_override=payload.translate_to_en,
+                    cancel_event=cancel_ev,
+                )
+            )
+            _auto_tasks.add(task)
+            _auto_item_tasks_by_id[item_id] = task
+            _auto_item_tasks_by_job_id.setdefault(job_id, set()).add(task)
+
+            def _cleanup_item_task(t: asyncio.Task[Any]) -> None:
+                _auto_tasks.discard(t)
+                if _auto_item_tasks_by_id.get(item_id) is t:
+                    _auto_item_tasks_by_id.pop(item_id, None)
+                bucket = _auto_item_tasks_by_job_id.get(job_id)
+                if bucket is not None:
+                    bucket.discard(t)
+                    if not bucket:
+                        _auto_item_tasks_by_job_id.pop(job_id, None)
+                if not _has_live_task_for_job(job_id):
+                    _auto_cancel_events.pop(job_id, None)
+
+            task.add_done_callback(_cleanup_item_task)
+            db.refresh(item)
+            return _serialize_auto_item(item)
+
+    inline_factory = sessionmaker(bind=db.get_bind(), autoflush=False, autocommit=False)
+    await _run_item_from_stage(
+        item_id,
+        start_stage=start_stage,
+        downloader=dl,
+        fetcher=ft,
+        cms_client=cm,
+        session_factory=inline_factory,
+        translate_to_en_override=payload.translate_to_en,
     )
-    _auto_tasks.add(task)
-    task.add_done_callback(_auto_tasks.discard)
-    db.refresh(item)
-    return _serialize_auto_item(item)
+    db.expire_all()
+    updated = db.get(StudioAutoItem, item_id)
+    assert updated is not None
+    return _serialize_auto_item(updated)
 
 
 async def scan_auto_item_comments(db: Session, item_id: int) -> dict[str, Any]:

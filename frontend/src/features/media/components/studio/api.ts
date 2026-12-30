@@ -343,3 +343,36 @@ export function scanAutoPipelineItemComments(itemId: number): Promise<CommentSca
 export function registerElectronBridge(url: string, token: string): Promise<void> {
   return apiPost<void>("/studio/internal/electron-bridge", { url, token });
 }
+
+export interface PythonFbSessionStatus {
+  logged_in: boolean;
+  cookie_count: number;
+  source: string | null;
+  updated_at?: string | null;
+  playwright_available: boolean;
+  message: string;
+}
+
+export function fetchPythonFbSessionStatus(): Promise<PythonFbSessionStatus> {
+  return apiGet<PythonFbSessionStatus>("/studio/fb-session/status");
+}
+
+export function savePythonFbCookies(cookiesText: string): Promise<PythonFbSessionStatus> {
+  return apiPost<PythonFbSessionStatus>("/studio/fb-session/cookies", {
+    cookies_text: cookiesText,
+  });
+}
+
+export function importPythonFbCookiesFromBrowser(
+  browser: "auto" | "firefox" | "edge" | "chrome" | "brave" = "auto",
+): Promise<PythonFbSessionStatus> {
+  return apiPost<PythonFbSessionStatus>("/studio/fb-session/import-browser", { browser });
+}
+
+export function loginPythonFbWithPlaywright(): Promise<PythonFbSessionStatus> {
+  return apiPost<PythonFbSessionStatus>("/studio/fb-session/login", {});
+}
+
+export function clearPythonFbSession(): Promise<PythonFbSessionStatus> {
+  return apiDelete("/studio/fb-session") as unknown as Promise<PythonFbSessionStatus>;
+}

@@ -5,6 +5,14 @@ export async function getBackendBaseUrl(): Promise<string> {
     const info = await window.desktopApi.getAppInfo();
     return info.backendUrl;
   }
+  if (
+    typeof window !== "undefined" &&
+    window.location?.protocol?.startsWith("http") &&
+    window.location.port !== "5173" &&
+    window.location.port !== "4173"
+  ) {
+    return window.location.origin;
+  }
   return DEFAULT_BACKEND_URL;
 }
 
